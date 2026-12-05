@@ -34,6 +34,17 @@ package swap.battery
  *   but nothing pins it down. Exposed as the signed raw value.
  * - Temp extremes byte order (min, max) vs (max, min) unresolved.
  *   Exposed as tempExtremeA / tempExtremeB, in byte order.
+ *   DEEP PASS: the app displays byte 11 as max and byte 10 as min
+ *   (p70 formats (byte11, byte10) as Max/Min — bytecode-verified), so
+ *   tempExtremeMaxC()/tempExtremeMinC() follow the app's convention.
+ *   Whether the FIRMWARE actually puts max in byte 11 is unconfirmed.
+ * - DEEP PASS (corrected): all writes in the app are WITH response
+ *   (write-type 2, ff0 bytecode) — the 8901 auth write and the 8910
+ *   commands. Earlier versions of this file said write-without-response.
+ * - DEEP PASS: the debug screen swaps the voltage-extreme labels
+ *   (aa0.o = min cell mV shown under "max", aa0.p = max shown under
+ *   "min") — an app display bug, NOT reproduced here: cellStats()
+ *   returns the correct min/max.
  */
 object BatteryProtocol {
 
@@ -197,6 +208,12 @@ object BatteryProtocol {
         val sumVolts: Double get() = sumMv / 1000.0
     }
 
+    /** Temp extremes as the app displays them: byte 11 = max, byte 10 = min
+     *  (p70 formats (byte11, byte10) as Max/Min — bytecode-verified).
+     *  Firmware truth (does the BMS really put max in byte 11?) unconfirmed. */
+    fun tempExtremeMaxC(pack: PackStatus): Int = pack.tempExtremeB
+    fun tempExtremeMinC(pack: PackStatus): Int = pack.tempExtremeA
+
     /** Correct spread = max - min (NOT the app's min - max bug). Null if empty. */
     fun cellStats(cells: List<Int>): CellStats? {
         if (cells.isEmpty()) return null
@@ -267,7 +284,7 @@ object BatteryProtocol {
         return out
     }
 
-    // ---- 8910 commands (3-byte write-without-response) ----
+    // ---- 8910 commands (3-byte write WITH response, write-type 2) ----
     // Command IDs 0x10-0x13, second byte always 0x01, third byte 0x0A = off,
     // 0x0B = on (an enum, not a boolean). Only valid after a successful
     // 8901 handshake, otherwise the app throws "Device not ready".

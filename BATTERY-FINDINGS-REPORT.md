@@ -44,7 +44,7 @@ What was reverse engineered:
 Top findings:
 
 1. **The battery switch was found.** Characteristic 8910, 3-byte
-   write-without-response: Sleep `10 01 0A`, Charge MOS `11 01 0B`/`0A`,
+   write-type 2 with response: Sleep `10 01 0A`, Charge MOS `11 01 0B`/`0A`,
    Discharge MOS / Power Switch `12 01 0B`/`0A`, Buzzer `13 01 0B`/`0A`.
    There is no separate "swap" or "relay" command over BLE — switching the
    battery output on/off *is* the discharge-MOS command.
@@ -277,7 +277,7 @@ are unknown.
 
 ### 2.8 8910 — command channel (notify + write) — the battery switch
 
-All battery commands are 3-byte **write-without-response** (write type 2,
+All battery commands are 3-byte writes **with response (write-type 2, bytecode-verified — deep-pass correction: earlier versions said write-without-response)**,
 `ff0.java`) to 8910, service 0x8900. Commands are only accepted after a
 successful handshake, otherwise `IllegalStateException("Device not ready")`
 (`fg3.c`, `jadx2/fg3.java`). First bytes **[bytecode]**-verified from
@@ -332,7 +332,7 @@ loop), `bb0` (command entry). All **[jadx]** except where noted
    decode the fault bits → emit the state object (`aa0`). The loop runs
    until disconnect.
 5. **Commands** — only after handshake: write 3 bytes to **8910**,
-   write-without-response (see §2.8 table).
+   write-type 2 with response (see §2.8 table).
 6. **Notifications** — the app subscribes only to 8901 (handshake
    response). It does **not** subscribe to 8905/8906/8910 notifications; it
    polls by reads. It does not read 8908 at all.
@@ -406,7 +406,7 @@ Sources: `code/README.md`, Protocol §5 and §9.
 | `BatteryProtocol.kt` | Pure, dependency-free Kotlin parser: 8902 pack status, 8903/8904/8907 cells, 8905/8906 fault decode, 8910 command builders, 8901 auth payload. No Android imports — drop it into any Kotlin/JVM project. |
 | `battery_protocol.py` | Executable mirror of the Kotlin parser (same logic, same constants). |
 | `test_battery_protocol.py` | Tests for the Python mirror, using the exact sniffing-record bytes. (Test vectors come from the separately documented sniffing records; the vectors themselves are not reproduced in this report.) |
-| `SwapBatteryBleClient.kt` | Android BLE client sketch: scan by exact name, `TRANSPORT_LE` connect, 8901 handshake (500 ms wait, 5 s timeout), ~1 s poll loop (8902→8903→8904→8907, +8905/8906 only on fault), 8910 write-without-response, serialized GATT queue. Needs an Android app shell. |
+| `SwapBatteryBleClient.kt` | Android BLE client sketch: scan by exact name, `TRANSPORT_LE` connect, 8901 handshake (500 ms wait, 5 s timeout), ~1 s poll loop (8902→8903→8904→8907, +8905/8906 only on fault), 8910 writes (write-type 2, WITH response), serialized GATT queue. Needs an Android app shell. |
 | `code/README.md` | Run instructions, client usage, safety warning, unknowns list. |
 
 Usage (from `code/README.md`):
@@ -738,3 +738,294 @@ token can move bikes, not just read batteries.
 - Working code: `code/BatteryProtocol.kt`, `code/battery_protocol.py`,
   `code/test_battery_protocol.py` (55/55 tests passing),
   `code/SwapBatteryBleClient.kt`.
+
+---
+
+## 5. Deep pass (2026-12-05) — corrections and new findings
+
+Three targeted passes (BLE unknowns, native/UART, full server API), bytecode-verified where it matters. No sniffing session data is included in this section.
+
+### 5.1 Corrections to the first version
+
+1. **Writes are WITH response, not write-without-response (confirmed [bytecode]).** `ff0` uses write-type 2 on both API paths. This applies to the 8901 auth write AND the 8910 commands. The command bytes are unchanged. `SwapBatteryBleClient.kt` now uses `WRITE_TYPE_DEFAULT` for 8910 commands; tests now 63/63.
+2. **Voltage extremes are swapped on the debug screen (confirmed [bytecode]) — new bug.** The app's state object holds the minimum cell voltage in `aa0.o` and the maximum in `aa0.p`, but both the state object's labels and the debug screen's Max/Min formatting treat `o` as max. The screen shows the minimum under the "max" label and vice versa. Independent of, and in addition to, the known `min − max` diff bug. The parser does NOT reproduce this bug.
+3. **Temp-extreme order resolved as app behaviour (confirmed [bytecode + p70 + strings]).** The app displays 8902 byte 11 as max and byte 10 as min. Whether the *firmware* actually puts max in byte 11 is still unconfirmed. The parser now exposes `tempExtremeMaxC()` / `tempExtremeMinC()` following the app's convention.
+
+### 5.2 BLE unknowns — deeper verdicts
+
+- **8908: still unknown; cycle-count hypothesis now WEAKER.** Exhaustive search: the UUID is built once in `of3` static init and discarded; no parser touches a 5-byte value; no UI displays it; cloud DTOs checked field-by-field — **no cycle-count, capacity, odometer, or SOH field exists for batteries anywhere, BLE or cloud**. No code or DTO anywhere corroborates a cycle counter. Exact capture needed: read 8908 on batteries with known cycle counts from the operator system, the same battery before/after a known number of full cycles, and after a charge session.
+- **8902 bytes 16–19: still unknown.** Never read by the app (offsets 8, 12, 16–19 are never accessed; the length guard is `>= 16`). No matching constant or field anywhere in the APK. The all-zero reading on one battery is the strongest constraint: whatever it is can legitimately be zero on a working battery — arguing against a lifetime cumulative counter and towards something session/state-dependent or only populated in some mode. Exact capture needed: repeated 8902 reads on one battery across idle / charging / discharging / post-charge, plus cross-battery comparison against operator cycle/total-Ah figures for the same serials.
+- **Current sign: not settled by code, but negative = charging is now LIKELY (circumstantial).** The app never interprets current: the debug screen and log line show it raw with its sign; there is no comparison against 0, no charge/discharge derivation, no alarm threshold, no cloud upload of BLE current (no BLE→cloud telemetry upload exists at all). The only charge/discharge vocabulary is server-side (`BatteryDetailDto.chargeStatus`). Physics narrows it: a negative-current reading was observed on a Static battery at 0 km/h — no load to discharge into — so negative = charging is the only sensible reading. Exact capture needed: 8902 during known charging (SOC rising) and known discharging (SOC falling).
+- **SOH: displayed raw, never used; 0 most likely means "not reported" (likely).** Shown only on the debug screen and in the log line. Never uploaded, never thresholded, never used in any derivation. Exact capture needed: any battery whose 8902 byte 6 is non-zero.
+- **Fault registers: all 19 bit meanings CONFIRMED as the app's decoding** (jadx2 + bytecode spot-check). They remain **unexercised by live data**. **BLE faults are never sent to the server and never translated into server alarm codes** — the two vocabularies are unrelated (server alarms come from `manage/batteryAlarm/code/list` and `manage/batteryAlarm/list`; `manage/op/battery/batteryFault` has no UI consumer). 8905 bytes 0, 3–7 and 8906 bytes 0–4 are never read.
+- **8901 auth reply: exact shape pinned (confirmed [bytecode]).** Any non-empty response whose first byte is `0x00` passes; nothing else is checked. Sequence: collector starts BEFORE notifications are enabled (a stale 8901 notification arriving between enable and the auth write would be accepted — race); enable notifications on 8901 (notifications, not indications) wrapped in its **own 5 s timeout**; delay **500 ms**; write 17 × `0xFF` (write-type 2, no timeout on the write); wait up to **5 s** for the first 8901 notification. Failure: timeout, empty reply, or first byte ≠ 0 — all rethrown, connection state becomes Error. **No retry and no automatic disconnect** — the GATT connection stays up until the user disconnects, the ViewModel is cleared, or the link drops. No user-facing toast/dialog for auth failure. Exact capture needed: live capture of Swap Assistant connecting — the full notification reply bytes.
+
+### 5.3 UART + native — deeper verdicts
+
+- **UART is truly dead *in this app* (confirmed).** No `6e40`/`nordic`/`uart` string in either DEX; word-boundary `fardriver`/`yuanqu` returns nothing (earlier hits were false positives on `foc` in `focus`/`autoFocus`). Only one UUID factory exists, called only with `"8900"`–`"8910"`; every BLE call site passes only those constants. No `DexClassLoader` in app code; `Class.forName` hits are all standard-library/framework probing. **No `System.load` / `loadLibrary` in app code at all.** No classic-Bluetooth back door. **Still unknown:** whether the *battery firmware's* UART does anything — only a live probe settles that.
+- **Native libraries: NONE in this APK file — but it is a Play split base APK (confirmed).** Zero `lib/` entries, zero `.so` files in 796 zip entries. Manifest declares `requiredSplitTypes="base__abi,base__density"` and Play Store stamp. The two `loadLibrary` calls in the DEX prove native libs exist in the installed app: `androidx.graphics.path` (Compose graphics) and `scannative` (HMS ScanKit OpenCV — QR/barcode image processing only). Both are library code. A hidden native UART path is not plausible. Remaining check if the ABI split is ever obtained: `strings` on those two `.so` files.
+- **Company ID 0x1DA0: NOT a SIG-assigned ID (confirmed — stronger than "unverified").** Checked against the Nordic mirror of the official SIG list (4,076 entries): the code is absent; highest assigned below reserved is 4428. Vendor-private / self-allocated. The manufacturer payload is Haitai-private format, undocumented.
+- **BR1601A: no public trace found.** No direct web hit; closest is LiBat's BMS1601 (different product — no evidence of any relation, likely a coincidental name collision). The model string appears nowhere in either DEX — it exists only on the device. **BLE chip identity (Nordic vs Telink vs Realtek vs other) is unknown and not determinable from this APK.** What could identify it: physical module label / FCC ID, teardown photo, or chip-specific GATT behaviour.
+- **Anti-tamper / root detection: CONFIRMED absent — stronger than before.** `RootBeer`, `SafetyNet`, `PlayIntegrity`, `Magisk`, `Superuser`, `droidguard`, `TracerPid`, `ptrace`, `isDebuggerConnected`, `/system/bin/su`, `test-keys`, `ro.debuggable`: 0 hits each. `frida`/`xposed` hits are false positives (`FRIDAY`, Material "Exposed Dropdown Menu", ScanKit over/under-exposed). The only emulator check is Huawei network-library code used only for timeout tweaks. No `android:debuggable`. **The app runs unmodified on rooted devices, under Frida, on emulators, and under a debugger, with no detection and no response.** Combined with the 17×`0xFF` BLE auth and token-only server auth, there is no client-side integrity layer anywhere in this build. Still unknown: whether the *server* checks device integrity at login.
+- **Manifest facts (decoded with androguard):** `minSdk 32`, `targetSdk 36`, `compileSdk 36`, no `android:debuggable`, `allowBackup="false"`, `extractNativeLibs="false"`, app class `com.haitai.swapop.SwapOpApp`. **Only one exported activity** (`MainActivity`); **zero deep links** (no `VIEW`/`BROWSABLE` filter, no custom scheme/host). Permissions are minimal and BLE-appropriate (12 total). No `BLUETOOTH_ADVERTISE`, no background location, no `REQUEST_INSTALL_PACKAGES`, no SMS/call-log permissions.
+- **No app `BuildConfig` class at all (confirmed).** Build flavour `app_prodHinergiRelease` survives only inside Kotlin `@Metadata`.
+- **Network security config is debug-overrides only — inert in this release (confirmed).** A *debuggable* build of the same app would trust user-installed MITM certificates.
+- **No Firebase / Crashlytics / Sentry / Bugly / Umeng analytics SDK (confirmed).** Present instead: Huawei HiAnalytics inside HMS libraries and Google datatransport plumbing, with no evidence the app itself logs analytics events.
+- **AMap (AutoNavi) location stack alongside Google Maps (confirmed).** Manifest service `com.amap.api.location.APSService`, `<queries>` lists 12 map packages. AMap API key is empty in the manifest — runtime keying unknown.
+- **Assets:** `assets/angle.ms`, `corner.ms`, `detect.ms` are HMS ScanKit ML models (magic `MSL2`), not firmware. `assets/surveyForOp.json` is the "FORM SURVEY - SEWA MILIK HINERGI E-MOTOR" rental-onboarding survey — the operator workflow extends beyond batteries/cabinets into rental onboarding.
+- **No feature flags / remote config / A-B testing in app code (confirmed).** Behaviour is compiled in, not server-gated.
+- **Crypto in the DEX is TLS-library furniture only (confirmed).** No app-level encryption/hashing/signing of stored data; no `EncryptedSharedPreferences`/MMKV.
+- **HMS dynamic-feature loading is present but scoped to Huawei modules (confirmed).** No app code path feeds it an arbitrary dex.
+- **WebView/H5 surface is small and known (confirmed).** Only hosts: the two management APIs, `s-native-h5-web.hinergi.com` (privacy + reward-rules pages), `maps.googleapis.com`, plus Google support/privacy URLs and `beian.miit.gov.cn`.
+- **Debug battery screens are real Compose navigation destinations with typed routes (confirmed, entry point still untraced).** `BatteryBleInfoRoute(sn=…)` (required serial), `BatteryBleListRoute`; rendered via `qn6.c`. The only referencing app file is a jadx dump-skipped method; no "debug" menu string exists. Likely reachable from a workspace/settings long-press or hidden menu.
+
+### 5.4 Server-side protocol — full surface (deep pass)
+
+- **20 Retrofit service interfaces, 131 methods, 128 distinct paths.** Annotation mapping bytecode-verified (`ic5`=POST, `l43`=GET, `pf0`=`@Body`, `xi5`=`@Path`, `o06`=`@Query`; also `mo1`=DELETE, `jc5`=PUT, `hc5`=PATCH). Every method returns `Result<T>`.
+- **HTTP stack (DI graph, bytecode-verified):** two Retrofit instances — main `https://s-swap-manage-api.hinergi.com/` and ebike `https://s-ebike-manage-api.hiswapgo.com/ebmanage/` — sharing one OkHttpClient, one Moshi (with `BigDecimalAdapter`), and — quirk — **one mutable `Retrofit.Builder` singleton**. Only `jb6` (rental/shop: `shop/ops`, `op/bind`, `rental/reviewList`, `rental/review`) uses the ebike host. OkHttpClient has **one application interceptor (`fv0(3)`)** plus `PersistentCookieJar` (SharedPrefs-backed). **No timeouts set — OkHttp defaults (10 s connect/read/write). No `CertificatePinner`, no custom `TrustManager`, no other interceptors.**
+- **Auth: Sa-Token, not Bearer.** Interceptor sets `satoken: <token>` (bare, no `Bearer ` prefix), `Accept-Language` from device locale, `cityId: <id>` when set, `Content-Type: application/json` only on POST. Login: `GET manage/user/loginCode/{phone}` (SMS code) then `POST manage/account/login` with `LoginReq{areaCode, email=null, phone, pwd, merchantCode, type=4}` — **the credential is hashed client-side with plain unsalted MD5 hex** (the only `MessageDigest` use in app code). Whether `$pwd` is a password or the SMS code could not be settled. Token stored as a plain `SharedPreferences` string, plus `appAuth` map and `cityList` as JSON; `pref_key_city_id` = first city in `cityList`. Login states: LOGGING / VALID / INVALID / CHECKING. **No token-refresh endpoint and no refresh logic** — expiry is handled purely by error code; session restore just reuses the stored token. Logout clears token/name/phone/appAuth/city list.
+- **Response envelope — wired end-to-end (confirmed).** Every endpoint returns `{code, msg, data}`; Moshi adapter `fr3` unwraps it for `Result<T>` returns: `code == 200` → data; `201/202` → throw `fu7(code, msg)` (forces logout); any other code → `ek0(code, msg)`; missing `code` → error. HTTP status is never inspected. No error-code catalogue exists beyond 200/201/202.
+- **Retry / offline: no app-level retry, no offline queue.** Only OkHttp's built-in `RetryAndFollowUpInterceptor`. No `ConnectivityManager` guard on API calls. Pagination: `page` + `limit` in, `records` + `total` out (inconsistently — some DTOs carry `current`/`size` too); `HomeCabinetListReq` is geo-paged instead.
+- **Transport: no websocket / MQTT / SSE / long-polling (confirmed absence).** `mqtt`, `paho`, `wss://`, `stomp`, `EventSource`, `socket.io`: 0 hits. `websocket`: 208 hits, all OkHttp/Huawei library internals; zero app classes implement `WebSocketListener` or call `newWebSocket`. Pure request/response REST over HTTPS, plus polling by re-calling list/detail endpoints. The cabinet↔server channel is not in this APK at all.
+- **Signing / encryption / pinning: none.** No HMAC, signature header, timestamp/nonce, request-body encryption. The only app-code crypto is the MD5 password hash. No pinning.
+- **Swap flow (server-driven door operation — inferred sequence, no live trace):** cabinet detail → `POST manage/cabinet/control/set/swap` (`CabinetSwapOpReq{id, doorId, plat, type, des}`) → server opens the slot → phone polls `cabinet/detail` again. **Which `type`/`plat` values the swap screen sends was not found** (the caller is not traceable; `type` is a free `String`). The parallel generic command `POST manage/cabinet/control/set/base` has known codes — `OPEN="04"`, `DISABLE="06"`, `ENABLE="07"`, `RESTART="200"`, `SET_THRESHOLD="201"`, `SET_VOLUME="202"`; callers: restart `{id, plat=0, type="200", value=null}`, set-volume `{id, plat=0, type="202", value="<int>"}`. By analogy the swap `type` is likely another numeric code string — inferred, not confirmed. `POST manage/cabinet/control/open/all` sends the operator's GPS coordinates (proximity check, inferred).
+- **Door states (confirmed from UI code, `om0.java:118–160`):** `boxStatus` 0=idle, 1=recharging, 2=recharged (chips only if `disabledStatus==1`), 5=abnormal; `doorStatus` 0=closed, **anything else including `null` = open** (null trap); `disabledStatus` 0=cabin disabled, 1=enabled; `exchangeable` >0 = exchangeable (only when `batterySn` non-empty); `batteryOnline` 1=online, 2=offline. Cabinet: `threshold` (low-battery SOC threshold, editable via `SET_THRESHOLD="201"`), `voice`, `emptyCount`/`failedCount`/`doorCount`. Kanban: `KanbanDataDto{count, onlineCount, offlineCount, faultCount, disabledCount}`.
+- **Cabinet logistics — two parallel order systems, do not conflate:** (A) `CabinetFlowOrder` (cabinet transfer between holders/cities): create → outbound (scan cabinets out) → inbound (scan in, `undeliveredReason`) → detail/list → cancel; `status` is a server int with no client enum. (B) `CabinetSignOrder` (delivery sign-off): list → detail → sign (`signImages`) or `shortageSign` (`shortageReason`); **client enums confirmed:** order `PENDING=1`, `SIGNING=2`, `SIGNED=3`, `SHORTAGE=4`, `CANCELLED=5` (`isActive` = PENDING || SIGNING); per-cabinet detail `PENDING=1`, `SIGNED=2`, `SHORTAGE=3`. (C) Generic asset `FlowOrder` (warehouse movement): deploy → outBound → stockIn → sign → transfer / reportException; `FlowTicketStatus`: `PENDING=1`, `SIGNING=2`, `SIGNED=3`, `ABNORMAL=4`.
+- **Battery lifecycle (server):** bind/unbind (`BindBatteryReq{sn, phone, des, type}`), **exchange** (`{sn, oldSn, newSn, phone, type}` — as-decompiled quirk, flag not certain: the Dalvik dump builds `"newSn"` from the same register as `"sn"`, i.e. `newSn == sn` as decompiled; either intentional or an app bug / jadx register mislabelling — do not rely on it without a live capture), remote control `restart`/`setMos`/`setBuzzer` (`{plat, sn, type}`, meanings not defined in the APK), `usedSet` (`{phone, type}`), life/faults/logs/alarms, swap history (`/manage/rentRecord/list`). Battery server states are server ints/strings with no client enum. The server mirrors BLE state as strings (`soc`, `voltageList`, `cfet`/`dfet`; `BatteryLifeDto` all-string time series).
+- **Cabinet lifecycle:** onshelf (`OnShelfReq{sn, name, address, lonLat, urls}`) / offshelf (`OffShelfReq{sn, des}`); camera bind/unbind/bound (`CabinetDeviceDto`); site lifecycle (`site/save` → `cabinet/add`/`remove` → `cabinet/status` → `startOperation/{siteId}` / `suspendOperation/{siteId}`). Station save encodes booleans as **1/2, not 0/1** (`status`, `businessStatus`), and joins URL lists with commas — server conventions visible only in bytecode.
+- **Motorcycle control:** `manage/control/start` `{sn, start: int}` and `manage/control/lock` `{sn, lock: int}`; which int values the UI passes was not traced. `MotorcycleDto` — `lockState`/`runState` are server strings.
+- **Thresholds / validation / timers:** the only numeric threshold in app code is the cabinet low-battery `threshold`. No client-side validation rules for phone/SMS/swap inputs were found. No SMS-resend countdown in the app (only the reward `withdrawCountdown` endpoint). No periodic sync timer for server data (the ~1 s loop is BLE-only). Single multipart endpoint: `/manage/files/upload/multi` → `List<UploadItemDto{name, url}>`.
+- **Service inventory (20 total):** AccountService (login/logout, 2), CabinetService (21), OpService (19), cb0 battery (8), yd2 motorcycle+control (4), m57 station (4), y01 charging pile (4), OutletService site (11), gy asset+flow orders (20), i48 user↔motorcycle (4), t48 user admin/late fee/SMS (9), rl1 coupons (4), c55 motorcycle reward withdrawal (5), g93 groups (2), k85 product order (1), OpenCityService (1), pc7 motorcycle-apply survey (4), yf7 swap/rent records (2 overloads), vq2 file upload (1), jb6 rental/shop on the ebike host (4). Endpoint tables with DTO fields are in §4.1 below.
+
+### 5.5 Endpoint tables (deep pass — full server surface)
+
+Notation: `Req → Resp` means request body / path+query params → `Result<Resp>`. Paths are relative to the service's base URL (main host unless noted). File paths are under `jadx-out/sources/` unless stated.
+
+#### AccountService — `com/haitai/swapop/data/source/remote/api/AccountService.java`
+| Method | Path | Req → Resp |
+|---|---|---|
+| POST | `manage/account/login` | `LoginReq{areaCode: int, email: null, phone, pwd: MD5 hex, merchantCode, type: int (=4)}` → `LoginDto{id: Long, token, name, phone, appAuth: Map<String, List<String>>, cityList: List<CityDto{id: long, name}>, channelQrCode, merchantCode}` |
+| POST | `manage/account/logout` | — → `Empty` |
+
+#### CabinetService — `com/haitai/swapop/data/source/remote/api/CabinetService.java` (21 methods)
+| Method | Path | Req → Resp |
+|---|---|---|
+| POST | `manage/cabinet/list` | `CabinetListReq{page, limit, sn}` → `CabinetListDto{records: List<CabinetDto>, total: int}` |
+| GET | `manage/cabinet/detail/{sn}` | `sn` → `CabinetDto{id: int, sn, name, merchantName, status: Integer, address, lonLat, doorCount: int, emptyCount: Integer, failedCount: Integer, onlineStatus: Integer, threshold: Integer, voice: Integer, urls, doorList: List<Door>}` |
+| POST | `manage/cabinet/homepage/list` | `HomeCabinetListReq{batteryVoltage: Integer, latitude: double, longitude: double}` → `List<HomeCabinetListDto>` |
+| POST | `manage/cabinet/statistics` | — → `KanbanDataDto{count, disabledCount, faultCount, offlineCount, onlineCount}` |
+| POST | `manage/cabinet/opList` | `OperationLogsReq{page, limit, sn}` → `OperationLogsDto{records: List<OpLogDto{des, doorId: int, id: long, opName, plat: int, status: int, time: long, type}>}` |
+| POST | `manage/cabinet/control/set/swap` | `CabinetSwapOpReq{id: int, doorId: String, plat: int, type: String, des: String}` → `Empty` |
+| POST | `manage/cabinet/control/set/base` | `CabinetDeviceOpReq{id: int, plat: int, type: String, value: String}` → `Empty` |
+| POST | `manage/cabinet/control/open/all` | `CabinetOpenAllDoorReq{id: int, longitude: double, latitude: double, plat: int, des: String}` → `Empty` |
+| POST | `manage/cabinet/bindCamera` | `CabinetBindCameraDto{cabinetId: long, deviceSn: String, deviceType: int}` → `Empty` |
+| POST | `manage/cabinet/unbindCamera` | `CabinetUnbindCameraDto{cabinetId: long, deviceId: long}` → `Empty` |
+| GET | `manage/cabinet/boundCamera/{cabinetId}` | `cabinetId: long` → `CabinetDeviceDto{agentId, cabinetId, cabinetSn, cityId, deviceSn, deviceType, id, mid, status, time, updTime}` |
+| POST | `manage/cabinetFlowOrder/create` | `CabinetFlowOrderCreateDto{cabinetCount: int, fromCityId: long, fromHolderId: long, fromHolderType: int, logisticsType: Integer, remark, source: Integer, toCityId: long, toHolderId: long, toHolderType: int, transferType: int}` → `Long` (order id) |
+| POST | `manage/cabinetFlowOrder/list` | `CabinetFlowOrderListReq{page, limit, status: Integer, listType: Integer, statusList: List<Integer>}` → `CabinetFlowOrderListDto{records, current: Long, size: Long, total: Long}` |
+| GET | `manage/cabinetFlowOrder/detail/{id}` | `id: long` → `CabinetFlowOrderDetailPageDto{order: CabinetFlowOrderDto, details: List<CabinetFlowOrderDetailDto>}` |
+| POST | `manage/cabinetFlowOrder/cancel` | `IdDto{id: long}` → `Long` |
+| POST | `manage/cabinetFlowOrder/outbound` | `CabinetFlowOrderScanReq{id: long, cabinetSnList: List<String>, remark: String}` → `Long` |
+| POST | `manage/cabinetFlowOrder/inbound` | `CabinetFlowOrderInboundReq{id: long, cabinetSnList: List<String>, remark: String, undeliveredReason: String}` → `Long` |
+| POST | `manage/cabinetSignOrder/list` | `CabinetSignOrderListReq{page, limit, signNo: String, status: Integer, statusList: List<Integer>}` → `CabinetSignOrderListDto{records, current, size, total}` |
+| GET | `manage/cabinetSignOrder/detail/{id}` | `id: long` → `CabinetSignOrderDto` |
+| POST | `manage/cabinetSignOrder/sign` | `CabinetSignOrderScanDto{id: long, cabinetSnList: List<String>, signImages: String}` → `Long` |
+| POST | `manage/cabinetSignOrder/shortageSign` | `CabinetSignOrderShortageDto{id: long, cabinetSnList: List<String>, remark: String, shortageReason: String, signImages: String}` → `Long` |
+
+`Door`: `{doorId: Integer, exchangeable: Integer, disabledStatus: Integer, disabledReason, soc: Integer, doorStatus: Integer, boxStatus: Integer, boxTemp: Integer, batterySn, batteryOnline: Integer, electricCurrent, batteryElectricCurrent, voltage, batteryVoltage, phone}`.
+
+#### OpService — `com/haitai/swapop/data/source/remote/api/OpService.java` (19 methods)
+| Method | Path | Req → Resp |
+|---|---|---|
+| POST | `manage/op/battery/bind` | `BindBatteryReq{sn, phone, des, type: Integer}` → `Empty` |
+| POST | `manage/op/battery/unbind` | `BindBatteryReq` → `Empty` |
+| POST | `manage/op/battery/exchange` | `Map{sn, oldSn, newSn, phone, type}` → `Empty` |
+| POST | `manage/op/battery/batteryLife` | `BatteryInfoReq{id: long, userId: long}` → `List<BatteryLifeDto{ampere, distance, soc, time, voltage}>` (all strings) |
+| POST | `manage/op/battery/batteryFault` | `BatteryInfoReq` → `List<BatteryWarnDto{alarmDesc, solution, time: long}>` |
+| POST | `manage/op/battery/usedSet` | `SetBatteryTypeReq{phone: String, type: int}` → `Empty` |
+| POST | `manage/op/cabinet/onshelf` | `OnShelfReq{sn, name, address, lonLat, urls}` → `Empty` |
+| POST | `manage/op/cabinet/offshelf` | `OffShelfReq{sn, des}` → `Empty` |
+| POST | `manage/op/personalAsset/list` | `PersonalAssetQueryReq{page, limit, model: String}` → `PersonalAssetsDto{records: List<PersonalAssetDto{sn, model, status: Integer, statusName, holdTime}>}` |
+| GET | `manage/op/personalAsset/summary` | — → `PersonalAssetSummaryDto{allCount: Long, lostCount: Long}` |
+| GET | `manage/op/personalAsset/operationTypes` | — → `List<PersonalAssetOpTypeDto>` |
+| POST | `manage/op/personalAsset/checkScan` | `PersonalAssetScanCheckReq` → `PersonalAssetScanCheckDto{failCount, passCount, totalCount, items: List<{sn, pass: Boolean, code: Integer, message: String}>}` |
+| POST | `manage/op/personalAsset/receiveFromOperator` | `PersonalAssetReceiveReq` → `String` |
+| POST | `manage/op/personalAsset/receiveFromWarehouse` | `PersonalAssetReceiveReq` → `String` |
+| POST | `manage/op/personalAsset/returnToWarehouse` | `PersonalAssetReturnReq` → `String` |
+| POST | `manage/op/personalAsset/recordList` | `PersonalAssetRecordQueryReq` → `PersonalAssetRecordsDto{inBatteryCount, outBatteryCount, records: List<PersonalAssetRecordDto{batterySn, direction, directionName, opType, opTypeName, operatorName, relatedName, relatedType, remark, time}>}` |
+| POST | `manage/op/personalAsset/returnOrderList` | `PersonalAssetReturnOrderQueryReq` → `PageFlowOrderDto{records: List<FlowOrderDto>}` |
+| GET | `manage/op/personalAsset/returnOrderDetail/{id}` | `id: long` → `FlowOrderDetailDto{order: FlowOrderDto, details: List<FlowOrderDetailItemDto>}` |
+| POST | `manage/op/personalAsset/cancelReturnOrder` | `IdDto` → `Long` |
+
+#### cb0 battery service — `defpackage/cb0.java` (8 methods)
+| Method | Path | Req → Resp |
+|---|---|---|
+| POST | `manage/battery/list` | `BatteryListReq{page, limit, sn}` → `BatteryListDto{records: List<BatteryDto>}` |
+| GET | `manage/battery/detail/{sn}` | `sn` → `BatteryDetailDto{id: long, sn, model, modelId: Long, soc, voltageList: List<String>, chargeStatus, activeStatus, status: int, onlineStatus: Integer, vendorType: Integer, coreNumber, coreTemperature, envTemperature, powerTemperature, cfet, dfet, amount, bindTime: Long, phone, userId: Long, userName, toHolderName, merchantName, lonLat, qrCode, proTime: Long, time: Long, updTime: Long, deleted: int, emeContact, emePhone}` |
+| POST | `manage/batteryLog/list` | `BatteryTransactionsReq{page, limit, sn, startTime: Long, endTime: Long, des, opPhone, type: Integer}` → `BatteryTransactionsDto{records: List<BatteryTransactionDto{des, id: Long, model, name, opName, phone, sn, type: Integer, updTime: long}>}` |
+| POST | `manage/batteryAlarm/list` | `Map<String,Object>` (keys untraced) → `BatteryAlertsDto{records: List<BatteryAlertDto{alarmCode, alarmFlag: Integer, alarmId, alarmName, alarmTime: Long, devId, time: Long}>}` |
+| GET | `manage/batteryAlarm/code/list` | — → `List<BatteryAlarmCodeDto{alarmCode, name}>` |
+| POST | `manage/battery/control/restart` | `Map{plat, sn, type}` → `Empty` |
+| POST | `manage/battery/control/setMos` | `Map{plat, sn, type}` → `Empty` |
+| POST | `manage/battery/control/setBuzzer` | `Map{plat, sn, type}` → `Empty` |
+
+#### yd2 motorcycle + remote control — `defpackage/yd2.java` (4 methods)
+| Method | Path | Req → Resp |
+|---|---|---|
+| POST | `manage/motorcycle/list` | `Map{page, limit, sn}` → `MotorcyclesDto{records: List<MotorcycleDto>, total: Integer}` |
+| GET | `manage/motorcycle/detail/{id}` | `id: long` → `MotorcycleDto{accuMileage, bindTimes: Integer, cmid: Long, colorId: Long, controlSn, id: Long, lockState, lonLat, merchantName, mid: Long, modelId: Long, name, onlineStatus: Integer, phone, runState, sn, soc, status: Integer, time: Long, updTime, userId: Long}` |
+| POST | `manage/control/start` | `Map{sn, start: Integer}` → `Empty` |
+| POST | `manage/control/lock` | `Map{sn, lock: Integer}` → `Empty` |
+
+#### m57 station — `defpackage/m57.java` (4 methods)
+| Method | Path | Req → Resp |
+|---|---|---|
+| POST | `manage/station/list` | `Map<String,Object>` (keys untraced) → `SwapStationsDto{records: List<SwapStationDto{accountId, accountName, accountPhone, address, businessStatus: Integer, fullUrls, id: Long, lonLat, name, sn, status: Integer, warehouseId: Long}>}` |
+| GET | `manage/station/batteryList/{id}` | `id: long` → `List<StationBatteryDto{sn, soc, onlineStatus}>` |
+| GET | `manage/station/swapAgent/list` | — → `List<SwapAgentDto{id: long, name, phone}>` |
+| POST | `manage/station/save` | `Map{id: Long, warehouseId: Long, accountId: long, name, address, status: boolean→1 if true else 2, urls: String (joined with ","), lonLat, businessStatus: boolean→1 if true else 2}` → `Empty` |
+
+#### y01 charging pile — `defpackage/y01.java` (4 methods)
+| Method | Path | Req → Resp |
+|---|---|---|
+| POST | `manage/pile/list` | `Map<String,Object>` → `ChargingPileListDto{records: List<ChargingPileItemDto{address, businessHours, doorCount: Integer, id: Long, lonLat, merchantName, motorcycleCount: Integer, name, onlineStatus: Integer, sn, status: Integer, urls}>}` |
+| GET | `manage/pile/detail/{sn}` | `sn` → `ChargingPileDto{address, doorCount, lonLat, motorcycleCount, name, urls}` (all String) |
+| POST | `manage/pile/onshelf` | `Map{sn, name, address, lonLat, urls, doorCount, motorcycleCount}` → `Empty` |
+| POST | `manage/pile/offshelf` | `Map{sn, des}` → `Empty` |
+
+#### OutletService site — `com/haitai/swapop/data/source/remote/api/OutletService.java` (11 methods)
+| Method | Path | Req → Resp |
+|---|---|---|
+| POST | `manage/site/list` | `OutletListReq{page, limit, cityId: Long, cmid: Long, mid: Long, midList: List<Long>, name, status: Integer}` → `OutletListDto{records: List<OutletDto>, total: Integer}` |
+| GET | `manage/site/detail/{id}` | `id: String` → `OutletDto` |
+| GET | `manage/site/listByCity` | `?cityId: long` → `List<IdNameDto{id: Long, name}>` |
+| GET | `manage/site/payMethod/list` | — → `List<IdNameDto>` |
+| POST | `manage/site/save` | `OutletSaveReq{address, cityId: Long, contractEndDate, contractNo, contractStartDate, director, directorPhone, electricityFee: BigDecimal, electricityPayMethod, id: Long, landlordName, lonLat, name, powerAccessImage, rentFee: BigDecimal, rentPayMethod, status: Integer, surroundingImages}` → `Empty` |
+| POST | `manage/site/cabinet/add` | `OutletCabinetBindReq{siteId: long, sn}` → `Empty` |
+| POST | `manage/site/cabinet/remove` | `OutletCabinetBindReq` → `Empty` |
+| GET | `manage/site/cabinet/list/{siteId}` | `siteId: String` → `List<OutletCabinetDto{siteId: Long, sn, status: Integer, onlineStatus: Integer}>` |
+| POST | `manage/site/cabinet/status` | `SiteCabinetStatusDto{siteId: long, sn, status: int}` → `Empty` |
+| POST | `manage/site/startOperation/{siteId}` | `siteId: long` (path) → `Empty` |
+| POST | `manage/site/suspendOperation/{siteId}` | `siteId: long` (path) → `Empty` |
+
+#### gy asset + flow orders — `defpackage/gy.java` (20 methods)
+| Method | Path | Req → Resp |
+|---|---|---|
+| POST | `manage/asset/list` (a) | `AssetQueryDto{page, limit, assetSn, assetType: Integer, cityId: Long, cmid: Long, holderId: Long, holderType: Integer, mid: Long, midList: List<Long>, status: Integer}` → `BatteryAssetPageDto{records: List<BatteryAssetListItemDto>}` |
+| POST | `manage/asset/list` (b) | `Map<String,Object>` → `AssetListDto{records: List<AssetDto>}` |
+| POST | `manage/asset/flowList` | `Map<String,Object>` → `AssetTransRecordsDto{records: List<AssetTransRecordDto>}` |
+| POST | `manage/asset/inbound` | `Map<String,Object>` → `Object` |
+| POST | `manage/asset/outbound` | `Map<String,Object>` → `Object` |
+| POST | `manage/asset/updateStatus` | `Map<String,Object>` → `Object` |
+| GET | `manage/asset/warehouse/dropdown/list` (×2 identical overloads) | — → `List<WarehouseDto{id: Long, name}>` |
+| POST | `manage/assetWarehouse/list` | `Map<String,Object>` → `AssetWarehouseListDto{records: List<AssetWarehouseDto>}` |
+| GET | `manage/assetWarehouse/listByCity` | `?cityId: long` → `List<IdNameDto>` |
+| GET | `manage/assetWarehouse/accountList/{warehouseId}` | `warehouseId: long` → `List<OpsAccountDto{id: long, name, phone}>` |
+| GET | `manage/assetWarehouse/account/dropdown/list` | — → `List<OpsAccountDto>` |
+| POST | `manage/flowOrder/deploy` | `FlowOrderDeployDto{assetSnList: List<String>, fromWarehouseId: long, toAccountId: long}` → `Long` |
+| POST | `manage/flowOrder/list` | `Map<String,Object>` → `PageFlowOrderDto{records: List<FlowOrderDto>}` |
+| GET | `manage/flowOrder/detail/{id}` | `id: long` → `FlowOrderDetailDto{order: FlowOrderDto, details: List<FlowOrderDetailItemDto{assetSn, batteryModel, signStatus: Integer, signStatusName}>}` |
+| GET | `manage/flowOrder/checkAsset` | `?assetType: int, ?assetSn: String, ?warehouseId: long` → `Object` |
+| POST | `manage/flowOrder/outBound` | `FlowOrderOutBoundDto{assetSnList, fromWarehouseId: long, orderType: int, remark}` → `Long` |
+| POST | `manage/flowOrder/stockIn` | `FlowOrderStockInDto{assetSnList, orderType: int, remark, warehouseId: long}` → `Long` |
+| POST | `manage/flowOrder/sign` | `FlowOrderSignDto{assetSnList, id: long}` → `Long` |
+| POST | `manage/flowOrder/transfer` | `FlowOrderTransferDto{assetSnList, fromWarehouseId: long, toWarehouseId: long}` → `Long` |
+| POST | `manage/flowOrder/reportException` | `FlowOrderExceptionDto{id: long, remark}` → `Long` |
+
+`FlowOrderDto`: `{id: long, time: Long, updTime: Long, orderNo, mid: Long, orderType: Integer, status: Integer, fromWarehouseId, fromAccountId, toWarehouseId, toAccountId, totalCount: Integer, receivedCount: Integer, remark, fromName, toName, merchantName, orderTypeName, statusName}` — status is a server int + server-supplied `statusName` label; no client-side enum.
+
+#### i48 user↔motorcycle — `defpackage/i48.java` (4 methods, all `Map<String,Object>`)
+| Method | Path | Req → Resp |
+|---|---|---|
+| POST | `manage/userMotorcycle/list` | `{page, limit, sn}` → `MotorUsersDto{records: List<MotorUserDto{batterySn, bindTime: Long, emeIdcard, emeName, emePhone, id: long, idcard, imgs, name, overdueDays: Integer, phone, repayableDays, sn, status: Integer, usedDays: Integer}>}` |
+| POST | `manage/userMotorcycle/add` | (map keys untraced) → `Empty` |
+| POST | `manage/userMotorcycle/bind` | `{sn, phone, des}` → `Empty` |
+| POST | `manage/userMotorcycle/unbind` | `{sn, phone, des}` → `Empty` |
+
+#### t48 user admin / late fee / SMS — `defpackage/t48.java` (9 methods)
+| Method | Path | Req → Resp |
+|---|---|---|
+| GET | `manage/user/loginCode/{phone}` | `phone` (path) → `String` (SMS-send result; exact server semantics not visible in the APK) |
+| POST | `manage/user/replacePhone` | `Map{oldPhone, newPhone}` → `Empty` |
+| POST | `manage/user/allocateDeposit` | `UserDepositOnlyDto{depositId: long, userId: long}` → `Empty` |
+| POST | `manage/user/allocatePackage` | `UserPackageOnlyDto{packageId: long, userId: long, day: int, freeDeposit: Integer}` → `Empty` |
+| POST | `manage/user/assignUserBenefits` | — (no body) → `AssignUserBenefitsDto{depositList: List<BenefitDepositItem>, packageList: List<BenefitPackageItem>}` |
+| POST | `manage/user/userPackage` | `GetUserPlanAndCouponReq{phone}` → `UserPlanAndCouponDto{agentName, date: Long, daysLeft: Integer, deposit, depositAmount, depositStatus: Integer, electricity, list: List<CouponRecord>, name, realname, snList: List<String>, timesRemain: Integer, userId: Long}` |
+| POST | `manage/user/userPackagePage` | `Map<String,Object>` → `PackageOrdersDto{records: List<PackageOrderDto>}` |
+| POST | `manage/lateFee/pageList` | `Map<String,Object>` → `LateFeeRecordsDto{records: List<LateFeeRecord>}` |
+| POST | `manage/lateFee/clr` | `Map{id, remark}` → `Empty` |
+
+#### rl1 coupons — `defpackage/rl1.java` (4 methods)
+| Method | Path | Req → Resp |
+|---|---|---|
+| POST | `manage/couponRecord/list` | `Map<String,Object>` → `CouponRecordsDto{records: List<CouponRecordDto{discount, endTime: Long, id: Long, status: Integer, statusString, time: Long, typeString}>}` |
+| GET | `manage/couponRecord/operateList` | — → `List<CouponDto{id: Long, name}>` |
+| POST | `manage/couponRecord/op/send` | `SendCouponReq{id: long, number: String, phone}` → `Empty` |
+| POST | `manage/couponRecord/expired` | `Map{des, id}` → `Empty` |
+
+#### c55 motorcycle reward withdrawal — `defpackage/c55.java` (5 methods)
+| Method | Path | Req → Resp |
+|---|---|---|
+| POST | `manage/motorcycleRewardWithdrawal/rewards/list` | `Map` → `RewardTransactionsDto{records: List<RewardTransactionDto{amount, time: Long, typeString}>}` |
+| POST | `manage/motorcycleRewardWithdrawal/applyList` | `Map` → `RewardWithdrawRequestsDto{records: List<RewardWithdrawRequestDto>}` |
+| GET | `manage/motorcycleRewardWithdrawal/withdrawCountdown` | — → `LatestRewardDto{lastReward, reward, status: Integer, timePeriod}` |
+| GET | `manage/motorcycleRewardWithdrawal/cardInfo` | — → `PrefilledWithdrawalBankInfoDto{accountName, bankName, bankNum}` |
+| POST | `manage/motorcycleRewardWithdrawal/withdrawal/apply` | `Map` (keys untraced) → `Empty` |
+
+#### g93 groups — `defpackage/g93.java` (2 methods)
+| Method | Path | Req → Resp |
+|---|---|---|
+| POST | `manage/group/joinGroup` | `AddToGroupReq{groupId: long, phone}` → `Empty` |
+| GET | `manage/group/opts` | — → `List<GroupDto{id: Long, name}>` |
+
+#### k85 product order — `defpackage/k85.java` (1 method)
+| Method | Path | Req → Resp |
+|---|---|---|
+| POST | `manage/product/order/add` | `Map{amount, areaCode, batterySn, motorcycleSn, phone}` → `Empty` |
+
+#### OpenCityService — `com/haitai/swapop/data/source/remote/api/OpenCityService.java` (1 method)
+| Method | Path | Req → Resp |
+|---|---|---|
+| POST | `manage/openCity/list` | `OpenCityQueryDto{name: String}` → `List<OpenCityDto{cityId: long, id: long, mid: Long, name, status: Integer, deleted: Integer}>` |
+
+#### pc7 motorcycle-apply survey — `defpackage/pc7.java` (4 methods; leading `/` in paths)
+| Method | Path | Req → Resp |
+|---|---|---|
+| GET | `/manage/motorcycleApply/surveyForOp` | — → `SurveyFormDto{content: List<Content>, depositDesc, depositEntryDesc, modelsDesc: List<String>, name, slogan}` |
+| GET | `/manage/motorcycleApply/applyUrl` | — → `UserSurveyUrlDto{url}` |
+| POST | `/manage/motorcycleApply/inviteeList` | `Map<String,Object>` → `InviteeListDto{page: PageData{records: List<InviteeDto>, total: int}, total: String}` |
+| POST | `/manage/motorcycleApply/survey` | `Map<String,String>` → `Empty` |
+
+#### yf7 swap/rent records — `defpackage/yf7.java` (2 overloads, same path)
+| Method | Path | Req → Resp |
+|---|---|---|
+| POST | `/manage/rentRecord/list` (a) | `Map<String,Object>` → `SwapRecordsDto{records: List<SwapRecordItem>, total: int}` |
+| POST | `/manage/rentRecord/list` (b) | `SwapRecordReq{page, limit, bid, phone, sn, status: Integer}` → `SwapRecordsDto` |
+
+#### vq2 file upload — `defpackage/vq2.java` (1 method)
+| Method | Path | Req → Resp |
+|---|---|---|
+| POST | `/manage/files/upload/multi` | `@Body MultipartBody` → `List<UploadItemDto{name, url}>` (the only multipart endpoint) |
+
+#### jb6 rental/shop — `defpackage/jb6.java` (**ebike host only**, 4 methods; paths have no `manage/` prefix, so they resolve under `/ebmanage/`)
+| Method | Path | Req → Resp |
+|---|---|---|
+| GET | `shop/ops` | — → `List<RentalStoreDto>` |
+| POST | `op/bind` | `Map{orderId, shopId, sn}` → `Empty` |
+| POST | `rental/reviewList` | `Map<String,Object>` → `RentalAuthListDto{records: List<RentalAuthDto{id: Long, imgs, opName, phone, remark, shopName, sn, status: Integer, time: Long}>}` |
+| POST | `rental/review` | `Map{id, remark, status}` → `Empty` |
+
+### 5.6 Still unknown after the deep pass
+
+1. 8908 byte 0; 8902 bytes 16–19 (captures specified in the protocol report §10).
+2. Current sign (live charge/discharge capture); SOH (any battery with 8902 byte 6 ≠ 0).
+3. Fault-bit meanings as firmware truth (never live-observed); byte 11 vs 10 = max vs min as firmware truth; 8905[0] / 8906[0] values.
+4. Full 8901 auth reply bytes (live connect capture).
+5. UART liveness in firmware (live probe: write 6e400002, watch 6e400003).
+6. ABI-split contents (`libscannative.so`, `libandroidx.graphics.path.so`).
+7. BLE chip/module identity; BR1601A documentation; company ID 0x1DA0's owner.
+8. `CabinetSwapOpReq.type` / `plat` values for the swap tap; `plat`/`type` ints in battery control, `BindBatteryReq.type`, `SetBatteryTypeReq.type`, `lock`/`start` ints; `LoginReq.type=4`; whether `$pwd` is a password or the SMS code.
+9. Numeric meanings of server-side status ints with no client enum (battery/cabinet/flow-order/motorcycle/outlet/station/pile/rental/package/coupon/reward statuses).
+10. Map-body keys for `batteryAlarm/list`, `asset/inbound|outbound|updateStatus`, `userMotorcycle/add`, reward `withdrawal/apply`, `station/list`.
+11. Cookie names set by the server; whether the server checks device integrity at login; whether the release build is debuggable.
+12. The cabinet↔server channel itself (cabinet firmware / server code) — not in this APK by construction.

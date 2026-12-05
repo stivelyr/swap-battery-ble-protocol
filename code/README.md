@@ -37,7 +37,7 @@ and `../LOG-SNIFFING-RECORDS.md` for the sniffing records the tests use.
 ```sh
 cd code
 python3 test_battery_protocol.py
-# 55 passed, 0 failed
+# 63 passed, 0 failed
 ```
 
 Requires only Python 3 (no dependencies).
@@ -91,3 +91,22 @@ the battery.
 - **Fault bits**: decompile-derived, never exercised by a live fault.
 - **Power Switch vs Discharge MOS**: byte-identical commands; the firmware
   may or may not distinguish them.
+
+## Deep pass (2026-12-05) corrections
+
+- **Write type corrected:** all app writes (8901 auth and 8910 commands) are
+  write-type 2 (WITH response), verified in Dalvik bytecode (`ff0`). Earlier
+  versions of this code and the reports said write-without-response. The
+  command bytes are unchanged; `SwapBatteryBleClient` now uses
+  `WRITE_TYPE_DEFAULT` for 8910 commands.
+- **Temp extremes:** the app displays 8902 byte 11 as max and byte 10 as min
+  (bytecode-verified); `tempExtremeMaxC()` / `tempExtremeMinC()` follow that
+  convention. Whether the firmware really puts max in byte 11 is unconfirmed.
+- **Voltage extremes swapped on the debug screen** (app display bug): the
+  app's state object holds min in `aa0.o` and max in `aa0.p` but formats them
+  as Max/Min in that order — the screen shows min under "max". The parser
+  does NOT reproduce this bug; `cellStats()` returns the correct min/max.
+- **Auth failure:** no retry and no automatic disconnect in the app — the
+  connection state becomes Error and the user must reconnect manually.
+- 8908 and 8902 bytes 16–19 remain unknown (no code path, DTO field, or
+  arithmetic in the APK produces or consumes them); see the protocol report.

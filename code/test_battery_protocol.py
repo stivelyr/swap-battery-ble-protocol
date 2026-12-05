@@ -10,6 +10,7 @@ import sys
 from battery_protocol import (
     auth_payload, is_auth_success, parse_pack_status, parse_cell_block,
     parse_all_cells, cell_stats, parse_faults, command_bytes, power_switch_bytes,
+    temp_extreme_max_c, temp_extreme_min_c,
 )
 
 # --- Exact log bytes -------------------------------------------------------
@@ -110,6 +111,26 @@ faulty = bytearray(A_8902)
 faulty[15] = 1
 check("fault flag byte15==1 -> fault present",
       parse_pack_status(bytes(faulty))["fault_present"] is True)
+
+print("== Auth shape (deep pass: any non-empty reply starting 0x00 passes) ==")
+check("auth success: 1-byte [0x00] passes", is_auth_success(bytes([0x00])) is True)
+check("auth success: long reply starting 0x00 passes",
+      is_auth_success(bytes([0x00]) + bytes(range(1, 100))) is True)
+check("auth fail: reply starting 0xFF", is_auth_success(bytes([0xFF, 0x00])) is False)
+
+print("== Temp extremes (deep pass: app shows byte 11 as max, byte 10 as min) ==")
+check("session A: displayed max is byte 11 (35)", temp_extreme_max_c(parse_pack_status(A_8902)) == 35)
+check("session A: displayed min is byte 10 (34)", temp_extreme_min_c(parse_pack_status(A_8902)) == 34)
+check("session B: displayed max/min 37/36",
+      (temp_extreme_max_c(parse_pack_status(B_8902)), temp_extreme_min_c(parse_pack_status(B_8902))) == (37, 36))
+
+print("== Fault registers: all 19 bits (deep pass, synthetic — never observed live) ==")
+all_a = bytes([0x07, 0b11111100, 0b00001111, 0, 0, 0, 0, 0])
+all_b = bytes([0x06, 0, 0, 0, 0, 0b11111111, 0b00001000])
+check("all 19 fault codes decode", len(parse_faults(all_a, all_b)) == 19)
+check("fault list order is register order",
+      parse_faults(all_a, all_b)[0] == "charge_over_current"
+      and parse_faults(all_a, all_b)[-1] == "battery_lost")
 
 print("== Auth ==")
 check("auth payload is 17 x 0xFF",

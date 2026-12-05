@@ -34,7 +34,7 @@ import java.util.UUID
  *     first byte is 0x00. Anything else = auth failure.
  *  4. Poll loop (~1 s): read 8902 -> 8903 -> 8904 -> 8907; if 8902 fault
  *     flag is set, also read 8905 -> 8906.
- *  5. Commands: 3-byte write-without-response to 8910, only after handshake.
+ *  5. Commands: 3-byte writes to 8910, write-type 2 (WITH response — bytecode-verified), only after handshake.
  *
  * GATT RULE (Android allows only ONE pending GATT operation at a time):
  * every read/write/descriptor-write goes through [GattQueue] and each step
@@ -276,7 +276,9 @@ class SwapBatteryBleClient(
         queue.onReadValue(uuid, value)
     }
 
-    // ---- Commands (8910, write-without-response, only after handshake) ----
+    // ---- Commands (8910, write WITH response, write-type 2, only after handshake) ----
+    // DEEP PASS correction: the app writes 8910 commands with write-type 2
+    // (ff0 bytecode), NOT write-without-response. Fixed from WRITE_TYPE_NO_RESPONSE.
 
     fun sendCommand(command: BatteryProtocol.BatteryCommand, on: Boolean) {
         if (!handshakeDone) {
@@ -290,7 +292,7 @@ class SwapBatteryBleClient(
         val bytes = BatteryProtocol.commandBytes(command, on)
         queue.enqueue {
             gatt?.writeCharacteristic(
-                cmd, bytes, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE,
+                cmd, bytes, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT, // write-type 2, per ff0 bytecode
             )
         }
     }

@@ -51,7 +51,8 @@ def parse_pack_status(b: bytes):
         "soh_percent": b[6],
         "speed_kmh": b[7],
         "mos_temp_c": struct.unpack_from("b", b, 9)[0],
-        # Temp-extreme order (min,max) vs (max,min) unresolved — byte order.
+        # Temp-extreme order: the app displays byte 11 as max, byte 10 as min
+    # (bytecode-verified); whether the FIRMWARE puts max in byte 11 is unconfirmed.
         "temp_extreme_a": struct.unpack_from("b", b, 10)[0],
         "temp_extreme_b": struct.unpack_from("b", b, 11)[0],
         "cell_count": b[13],
@@ -118,7 +119,9 @@ def parse_faults(reg_a: bytes, reg_b: bytes):
     return out
 
 
-# 8910 commands: 3 bytes, write-without-response. 0x0A = off, 0x0B = on.
+# 8910 commands: 3 bytes, write WITH response (write-type 2, bytecode-verified;
+# corrected in the deep pass — earlier versions said write-without-response).
+# 0x0A = off, 0x0B = on.
 COMMANDS = {"sleep": 0x10, "charge_mos": 0x11, "discharge_mos": 0x12, "buzzer": 0x13}
 
 
@@ -131,3 +134,13 @@ def command_bytes(command: str, on: bool) -> bytes:
 def power_switch_bytes(on: bool) -> bytes:
     """The battery switch: discharge MOS / power switch on/off."""
     return command_bytes("discharge_mos", on)
+
+
+def temp_extreme_max_c(pack):
+    """Max temp as the app displays it: 8902 byte 11 (see temp_extreme note)."""
+    return pack["temp_extreme_b"]
+
+
+def temp_extreme_min_c(pack):
+    """Min temp as the app displays it: 8902 byte 10."""
+    return pack["temp_extreme_a"]
