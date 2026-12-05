@@ -12,7 +12,7 @@ working code are all documented here.
 ## Key findings
 
 - **Battery switch found.** Characteristic **8910**, 3-byte
-  write-without-response: Sleep `10 01 0A`, Charge MOS `11 01 0B` / `11 01 0A`,
+  write **with response** (write-type 2): Sleep `10 01 0A`, Charge MOS `11 01 0B` / `11 01 0A`,
   **Discharge MOS / Power Switch `12 01 0B` / `12 01 0A`**,
   Buzzer `13 01 0B` / `13 01 0A`. There is no separate "swap" or "relay"
   command over BLE — switching the battery output on/off *is* the
@@ -43,9 +43,35 @@ working code are all documented here.
 - **8908 is unknown.** A 5-byte characteristic the app never reads; byte 0
   varies (0x38 vs 0x00). Possibly cycle count — no evidence.
   (`BATTERY-BLE-PROTOCOL.md` §3.7)
-- **MAC rotates.** Batteries advertise as `BTD07304512…` with a rotating MAC
-  (tail `0E:34:34` constant). Identify by advertised name, never by MAC.
+- **MAC rotates.** Batteries advertise as `BTD…` with a rotating MAC
+  (tail `0E:34:34` constant). The digits after `BTD` vary per battery —
+  only `BTD` is fixed. Identify by advertised name, never by MAC.
   (`LOG-SNIFFING-RECORDS.md` §5)
+
+## Potential sweep — every state-changing surface (2026-12-05)
+
+`BATTERY-FINDINGS-REPORT.md` §7 covers **all interesting code that can
+change state, via BLE or server** — battery and cabinet alike:
+
+- **Battery BLE:** exhaustive inventory — only one write path, a closed
+  command set of exactly 5 types. Sleep is dispatchable in code but
+  unreachable from the UI.
+- **Battery server:** restart / setMos / setBuzzer, bind / unbind /
+  exchange, batteryLife / batteryFault, plus web-only items not in the
+  APK — **firmware upgrade** and `/battery/control/setReportServer`
+  (retarget a battery's reporting).
+- **Cabinet BLE:** re-verified negative — no cabinet BLE exists.
+- **Cabinet server:** swap one slot, open-all-doors (with operator GPS
+  coords), door codes, flow / sign orders, camera bind, plus web-only
+  bulk threshold, cabinet merge, and door-event logs.
+- **Other potential:** motorcycle remote start / lock, deposits,
+  coupons, **reward withdrawal**, product orders, charging piles,
+  file upload, hidden debug screens, admin password change,
+  role / permission config, and user primitives by ID (incl.
+  deposit / refund and bulk exports).
+- **6 attack chains in principle only**, an OWASP Top 10 mapping, and
+  6 new unknowns — each marked confirmed vs unconfirmed, no live
+  testing. Sniffing records remain excluded from the findings report.
 
 ## What's in this repo
 
@@ -53,7 +79,9 @@ working code are all documented here.
 |---|---|
 | [`BATTERY-BLE-PROTOCOL.md`](BATTERY-BLE-PROTOCOL.md) | The protocol report: device identity + advertisement decode, full GATT table, per-characteristic byte layouts, battery-switch commands, UART verdict, app read sequence, battery fields summary, cloud REST API, cabinet protocol + API map, 15 interesting-code findings, open questions. |
 | [`LOG-SNIFFING-RECORDS.md`](LOG-SNIFFING-RECORDS.md) | The nRF Connect example / sniffing records, separately: which log files exist (only 2 distinct sessions in 8 files), per-log timelines, the two decoded sessions side by side with arithmetic, MAC/advertisement observations, the reliable-write / Error 8 disconnect, and what the logs do *not* contain (no writes, no notifications, no app traffic). |
-| [`code/`](code/) | Working code: pure Kotlin parser (`BatteryProtocol.kt`), an executable Python mirror (`battery_protocol.py`, **55/55 tests passing** against the exact sniffing-record bytes), an Android BLE client sketch (`SwapBatteryBleClient.kt`), and [`code/README.md`](code/README.md) with run instructions. |
+| [`BATTERY-FINDINGS-REPORT.md`](BATTERY-FINDINGS-REPORT.md) | The findings report: RE protocol + code + server-side findings, **excluding** sniffing results — now including §7, the potential sweep of every state-changing surface (battery + cabinet, BLE + server), 6 attack chains in principle only, and an OWASP mapping. |
+| [`BREAKDOWN-REPORT.md`](BREAKDOWN-REPORT.md) | Per-service / characteristic / command and per-API-service / endpoint / DTO breakdown, 29 findings, 17 unknowns, file index. |
+| [`code/`](code/) | Working code: pure Kotlin parser (`BatteryProtocol.kt`), an executable Python mirror (`battery_protocol.py`, **63/63 tests passing** against the exact sniffing-record bytes), an Android BLE client sketch (`SwapBatteryBleClient.kt`), and [`code/README.md`](code/README.md) with run instructions. |
 | `btdump/` | The BLE clone/profile of device `BTD07304512SZHT250825373` (`ble.json`, `peripheral/adv.json`) the advertisement decode is based on. |
 
 ## ⚠️ Safety warning
