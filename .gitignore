@@ -1,0 +1,23 @@
+# Build / tooling outputs
+__pycache__/
+*.pyc
+*.pyo
+.gradle/
+build/
+*.apk
+*.aab
+*.dex
+
+# Reverse-engineering work products — NOT for the repo
+apk/
+jadx-out/
+jadx2/
+tools/
+all-strings.txt
+ble-classes-dump.txt
+haitai-classes.txt
+hinergi-classes.txt
+
+# Local / personal files
+*.log
+.DS_Store

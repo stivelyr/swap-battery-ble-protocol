@@ -1,0 +1,218 @@
+{
+    "services": [
+        {
+            "uuid": "1800",
+            "type_uuid": "2800",
+            "characteristics": [
+                {
+                    "uuid": "2803",
+                    "properties": 2,
+                    "security": 0,
+                    "value": {
+                        "uuid": "2a00",
+                        "data": ""
+                    },
+                    "descriptors": []
+                },
+                {
+                    "uuid": "2803",
+                    "properties": 2,
+                    "security": 0,
+                    "value": {
+                        "uuid": "2a01",
+                        "data": ""
+                    },
+                    "descriptors": []
+                }
+            ]
+        },
+        {
+            "uuid": "180a",
+            "type_uuid": "2800",
+            "characteristics": [
+                {
+                    "uuid": "2803",
+                    "properties": 2,
+                    "security": 0,
+                    "value": {
+                        "uuid": "2a23",
+                        "data": ""
+                    },
+                    "descriptors": []
+                },
+                {
+                    "uuid": "2803",
+                    "properties": 2,
+                    "security": 0,
+                    "value": {
+                        "uuid": "2a24",
+                        "data": ""
+                    },
+                    "descriptors": []
+                },
+                {
+                    "uuid": "2803",
+                    "properties": 2,
+                    "security": 0,
+                    "value": {
+                        "uuid": "2a28",
+                        "data": ""
+                    },
+                    "descriptors": []
+                }
+            ]
+        },
+        {
+            "uuid": "6e400001b5a3f393e0a9e50e24dcca9e",
+            "type_uuid": "2800",
+            "characteristics": [
+                {
+                    "uuid": "2803",
+                    "properties": 12,
+                    "security": 0,
+                    "value": {
+                        "uuid": "6e400002b5a3f393e0a9e50e24dcca9e",
+                        "data": ""
+                    },
+                    "descriptors": []
+                },
+                {
+                    "uuid": "2803",
+                    "properties": 16,
+                    "security": 0,
+                    "value": {
+                        "uuid": "6e400003b5a3f393e0a9e50e24dcca9e",
+                        "data": ""
+                    },
+                    "descriptors": [
+                        {
+                            "uuid": "2902",
+                            "data": ""
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "uuid": "8900",
+            "type_uuid": "2800",
+            "characteristics": [
+                {
+                    "uuid": "2803",
+                    "properties": 24,
+                    "security": 0,
+                    "value": {
+                        "uuid": "8901",
+                        "data": ""
+                    },
+                    "descriptors": [
+                        {
+                            "uuid": "2902",
+                            "data": ""
+                        }
+                    ]
+                },
+                {
+                    "uuid": "2803",
+                    "properties": 2,
+                    "security": 0,
+                    "value": {
+                        "uuid": "8902",
+                        "data": ""
+                    },
+                    "descriptors": []
+                },
+                {
+                    "uuid": "2803",
+                    "properties": 2,
+                    "security": 0,
+                    "value": {
+                        "uuid": "8903",
+                        "data": ""
+                    },
+                    "descriptors": []
+                },
+                {
+                    "uuid": "2803",
+                    "properties": 2,
+                    "security": 0,
+                    "value": {
+                        "uuid": "8904",
+                        "data": ""
+                    },
+                    "descriptors": []
+                },
+                {
+                    "uuid": "2803",
+                    "properties": 18,
+                    "security": 0,
+                    "value": {
+                        "uuid": "8905",
+                        "data": ""
+                    },
+                    "descriptors": [
+                        {
+                            "uuid": "2902",
+                            "data": ""
+                        }
+                    ]
+                },
+                {
+                    "uuid": "2803",
+                    "properties": 18,
+                    "security": 0,
+                    "value": {
+                        "uuid": "8906",
+                        "data": ""
+                    },
+                    "descriptors": [
+                        {
+                            "uuid": "2902",
+                            "data": ""
+                        }
+                    ]
+                },
+                {
+                    "uuid": "2803",
+                    "properties": 2,
+                    "security": 0,
+                    "value": {
+                        "uuid": "8907",
+                        "data": ""
+                    },
+                    "descriptors": []
+                },
+                {
+                    "uuid": "2803",
+                    "properties": 2,
+                    "security": 0,
+                    "value": {
+                        "uuid": "8908",
+                        "data": ""
+                    },
+                    "descriptors": []
+                },
+                {
+                    "uuid": "2803",
+                    "properties": 24,
+                    "security": 0,
+                    "value": {
+                        "uuid": "8910",
+                        "data": ""
+                    },
+                    "descriptors": [
+                        {
+                            "uuid": "2902",
+                            "data": ""
+                        }
+                    ]
+                }
+            ]
+        }
+    ],
+    "devinfo": {
+        "adv_data": "02010619094254443037333034353132535a485432353038323533373307ffa01d020e343403190000",
+        "bd_addr": "A0:1D:02:0E:34:34",
+        "addr_type": 0
+    }
+}

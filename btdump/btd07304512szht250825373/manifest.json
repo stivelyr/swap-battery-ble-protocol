@@ -1,0 +1,13 @@
+{
+    "name": "BTD07304512SZHT250825373",
+    "description": "Cloned from scan",
+    "author": "",
+    "manifest_version": 1,
+    "version": 1,
+    "profile": "ble.json",
+    "roles": {
+        "peripheral": {
+            "advertisement": "peripheral/adv.json"
+        }
+    }
+}

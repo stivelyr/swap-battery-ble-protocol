@@ -1,0 +1,84 @@
+# Swap Assistant Battery — BLE Protocol (Reverse Engineering)
+
+Standalone reverse-engineering of the battery BLE protocol used by
+**Swap Assistant v1.33.0** (`com.hinergi.swap.op`, Haitai) and its
+**BR1601A** battery (firmware `Ver1.0.0_250221`).
+
+This is independent work on a battery system — not related to any other app.
+The battery is read over Bluetooth Low Energy through a custom service
+**0x8900**; the protocol, the switch commands, the cabinet API and the
+working code are all documented here.
+
+## Key findings
+
+- **Battery switch found.** Characteristic **8910**, 3-byte
+  write-without-response: Sleep `10 01 0A`, Charge MOS `11 01 0B` / `11 01 0A`,
+  **Discharge MOS / Power Switch `12 01 0B` / `12 01 0A`**,
+  Buzzer `13 01 0B` / `13 01 0A`. There is no separate "swap" or "relay"
+  command over BLE — switching the battery output on/off *is* the
+  discharge-MOS command. (Full table: `BATTERY-BLE-PROTOCOL.md` §3.9)
+- **Auth is 17 bytes of `0xFF`.** To talk to the battery you write seventeen
+  `0xFF` bytes to characteristic 8901 and the BMS answers with a reply
+  starting `0x00`. No secret, no challenge, no crypto — anyone in BLE range
+  who can connect can authenticate and switch the battery.
+  (`BATTERY-BLE-PROTOCOL.md` §3.8)
+- **Battery data is fully decoded.** 8902 pack status (voltage, current, SOC,
+  SOH, MOS temp, temp extremes, cell count, BMS status, fault flag), 8903/8904
+  20 cell voltages (~3.9–4.1 V each; the 20-cell sums match pack voltage
+  within 1–6 mV), 8905/8906 fault registers (19 codes), 8907 empty cells 21–30.
+  (`BATTERY-BLE-PROTOCOL.md` §3, §6)
+- **Cell-spread sign bug in the app.** Swap Assistant stores the cell spread
+  as `min − max` (always ≤ 0), so its "> 100 mV" warning can never fire. The
+  correct value is `max − min`; the code in this repo uses the correct one.
+  (`BATTERY-BLE-PROTOCOL.md` §3.2)
+- **UART is unused.** The battery exposes the Nordic UART service
+  (6e400001, same UUIDs as the Fardriver controller modules) but the app
+  never touches it — no Fardriver frames, no UART traffic in any log.
+  The battery is read exclusively via 0x8900.
+  (`BATTERY-BLE-PROTOCOL.md` §4)
+- **Cabinet protocol is server-side only.** There is no cabinet BLE in the
+  APK. All cabinet interaction (swap, open slot, open all doors, flow/sign
+  orders, camera bind) goes through the management REST API.
+  (`BATTERY-BLE-PROTOCOL.md` §8)
+- **8908 is unknown.** A 5-byte characteristic the app never reads; byte 0
+  varies (0x38 vs 0x00). Possibly cycle count — no evidence.
+  (`BATTERY-BLE-PROTOCOL.md` §3.7)
+- **MAC rotates.** Batteries advertise as `BTD07304512…` with a rotating MAC
+  (tail `0E:34:34` constant). Identify by advertised name, never by MAC.
+  (`LOG-SNIFFING-RECORDS.md` §5)
+
+## What's in this repo
+
+| Path | What it is |
+|---|---|
+| [`BATTERY-BLE-PROTOCOL.md`](BATTERY-BLE-PROTOCOL.md) | The protocol report: device identity + advertisement decode, full GATT table, per-characteristic byte layouts, battery-switch commands, UART verdict, app read sequence, battery fields summary, cloud REST API, cabinet protocol + API map, 15 interesting-code findings, open questions. |
+| [`LOG-SNIFFING-RECORDS.md`](LOG-SNIFFING-RECORDS.md) | The nRF Connect example / sniffing records, separately: which log files exist (only 2 distinct sessions in 8 files), per-log timelines, the two decoded sessions side by side with arithmetic, MAC/advertisement observations, the reliable-write / Error 8 disconnect, and what the logs do *not* contain (no writes, no notifications, no app traffic). |
+| [`code/`](code/) | Working code: pure Kotlin parser (`BatteryProtocol.kt`), an executable Python mirror (`battery_protocol.py`, **55/55 tests passing** against the exact sniffing-record bytes), an Android BLE client sketch (`SwapBatteryBleClient.kt`), and [`code/README.md`](code/README.md) with run instructions. |
+| `btdump/` | The BLE clone/profile of device `BTD07304512SZHT250825373` (`ble.json`, `peripheral/adv.json`) the advertisement decode is based on. |
+
+## ⚠️ Safety warning
+
+The switch commands are real and immediate. `12 01 0A` (discharge MOS /
+power switch off) **cuts battery output** — the bike loses power.
+Only run the code against **your own battery**, with the bike safe
+(not riding, on a stand, nobody depending on the output). Never send
+commands to a battery you do not own — the 8901 "auth" has no secret, so
+anyone in BLE range who can connect can authenticate and switch it.
+
+## What is NOT in this repo
+
+No APK binary, no decompiled APK dump, no raw log files, no API keys,
+tokens or secrets of any kind. The two Google API keys found embedded in
+the APK are **not** reproduced anywhere here. The original nRF log files
+stay with their owner and are not committed.
+
+## Method
+
+APK decompiled with jadx 1.5.2; where the decompile of the main battery
+parser was flagged incorrect, field offsets, fault-flag polarity, min/max
+selection and the cell-diff formula were verified against raw Dalvik
+bytecode with androguard (findings marked `[bytecode]` vs `[jadx]`).
+Decodes are cross-checked against the sniffing records (20-cell sums match
+pack voltage within 1–6 mV). Confidence is labelled throughout:
+**confirmed** / **likely** / **guess** — and unknowns are stated as unknown,
+not guessed.
