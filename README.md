@@ -64,6 +64,19 @@ change state, via BLE or server** — battery and cabinet alike:
 - **Cabinet server:** swap one slot, open-all-doors (with operator GPS
   coords), door codes, flow / sign orders, camera bind, plus web-only
   bulk threshold, cabinet merge, and door-event logs.
+- **Web battery (local only, §7.10):** firmware upgrade
+  (`/battery/control/upgrade` + `upgradeRetry` + `/batteryVersion/upload`),
+  `setReportServer`, bulk add / delete / import / export (incl.
+  `exportOffline` and warehouse assignment), cell info + GPS
+  trajectory, and battery logs / alarms / interaction logs — all gated
+  only by the web auth findings (demo credentials, token in
+  localStorage + URL leak, unsalted MD5, client-side-only roles).
+- **Web cabinet (local only, §7.10):** bulk threshold set, sign-order
+  create / validate, cabinet merge, SOC + efficiency + fault-door
+  exports, door-event + interaction logs, cabinet-device management,
+  and onshelf / offshelf — gated by the same web auth findings, with
+  admin password change and role / permission config as the
+  escalation primitives.
 - **Other potential:** motorcycle remote start / lock, deposits,
   coupons, **reward withdrawal**, product orders, charging piles,
   file upload, hidden debug screens, admin password change,
@@ -72,6 +85,14 @@ change state, via BLE or server** — battery and cabinet alike:
 - **6 attack chains in principle only**, an OWASP Top 10 mapping, and
   6 new unknowns — each marked confirmed vs unconfirmed, no live
   testing. Sniffing records remain excluded from the findings report.
+- **App vs Web:** [`APP-VS-WEB-COMPARISON.md`](APP-VS-WEB-COMPARISON.md)
+  compares the two clients side by side — battery BLE vs server
+  control, cabinet server control in both, auth (17× `0xFF` vs
+  Sa-Token + MD5 + demo creds), and what each side sees that the other
+  misses. Headline: BLE is the only live window into a battery
+  (cells, faults); the web is the only fleet window (bulk ops,
+  firmware upgrade, merge, exports, admin); the dangerous primitives
+  (MOS off, open-all-doors) are shared.
 
 ## What's in this repo
 
@@ -81,6 +102,7 @@ change state, via BLE or server** — battery and cabinet alike:
 | [`LOG-SNIFFING-RECORDS.md`](LOG-SNIFFING-RECORDS.md) | The nRF Connect example / sniffing records, separately: which log files exist (only 2 distinct sessions in 8 files), per-log timelines, the two decoded sessions side by side with arithmetic, MAC/advertisement observations, the reliable-write / Error 8 disconnect, and what the logs do *not* contain (no writes, no notifications, no app traffic). |
 | [`BATTERY-FINDINGS-REPORT.md`](BATTERY-FINDINGS-REPORT.md) | The findings report: RE protocol + code + server-side findings, **excluding** sniffing results — now including §7, the potential sweep of every state-changing surface (battery + cabinet, BLE + server), 6 attack chains in principle only, and an OWASP mapping. |
 | [`BREAKDOWN-REPORT.md`](BREAKDOWN-REPORT.md) | Per-service / characteristic / command and per-API-service / endpoint / DTO breakdown, 29 findings, 17 unknowns, file index. |
+| [`APP-VS-WEB-COMPARISON.md`](APP-VS-WEB-COMPARISON.md) | App vs Web comparison: Swap Assistant APK vs Haitai manage web, side by side — battery (BLE vs server), cabinet (server in both), auth, data each side sees/misses, feature table, app-only / web-only / both lists. |
 | [`code/`](code/) | Working code: pure Kotlin parser (`BatteryProtocol.kt`), an executable Python mirror (`battery_protocol.py`, **63/63 tests passing** against the exact sniffing-record bytes), an Android BLE client sketch (`SwapBatteryBleClient.kt`), and [`code/README.md`](code/README.md) with run instructions. |
 | `btdump/` | The BLE clone/profile of device `BTD07304512SZHT250825373` (`ble.json`, `peripheral/adv.json`) the advertisement decode is based on. |
 

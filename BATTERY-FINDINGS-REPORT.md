@@ -1300,3 +1300,118 @@ synthetic, localhost-only. None was attempted against a live server.
   SSRF vector found. (Absence of evidence, not proof of absence.)
 - No additional BLE command types beyond the five in §7.1 — the
   `fg3.c` dispatcher throws for anything else.
+
+### 7.10 Haitai web deep-dive — battery + cabinet (web frontend, 2026-12-06)
+
+**LOCAL ONLY — not pushed.** These additions are local-only until the
+user confirms lifting the internal-only rule for web material. The web
+findings report and the extreme sweep stay local in any case; what
+follows is the battery + cabinet subset, consolidated here from the
+web frontend bundles so §7.2/§7.4 can be read without opening them.
+
+**Source.** Passive analysis only of the public JS bundles served by
+`s-swap-manage-web.hinergi.com` (Vue 2 SPA, bundle hash
+`1793778266722`, build env `sind` — Indonesia production, 2026-12-05).
+Full map: `~/workspace/swap-manage-web-inspect/API-MAP.md` — 481
+distinct paths in 94 groups. Same production API as the APK:
+`https://s-swap-manage-api.hinergi.com/manage`, same Sa-Token auth
+(`satoken:` header), same unsalted-MD5 passwords, same
+`{code, msg, data}` envelope with 201/202 force-logout. No login, no
+form submission, no crafted request, no live probing was done for any
+of this — every live behaviour below is **unconfirmed** and needs an
+authorised test. No secret values are reproduced. Sniffing records
+remain excluded.
+
+**What §7.10 adds over §7.2/§7.4.** §7.2/§7.4 already list the
+headline web-only items (firmware upgrade, `setReportServer`, bulk
+threshold, cabinet merge, door-event logs). This section adds the
+exact web groups and paths, the endpoints §7.2/§7.4 did not name
+(`upgradeRetry`, `assignWarehouse`, `exportOffline`, model dropdowns,
+`batteryVersion/fileList|upgradeList`, `cabinet/efficiency`,
+`disable-state/export`, `networkRecommendation/map`, `cabinetDevice`,
+`cabinetSoc`, fault asset reports), and the auth findings that gate
+all of them.
+
+#### 7.10.1 Auth gating — what stands in front of every web battery/cabinet call
+
+| # | Gate | Status |
+|---|---|---|
+| W-01 | Hardcoded demo credentials auto-filled via a `?isDemo=` URL parameter (`Login.vue` `created()`; router guard sets it from any `?isDemo=<value>`) | Critical, **unconfirmed live**; values withheld. If the account is valid in production it is a no-prerequisite full login, and everything below follows |
+| W-02 | Session token in `localStorage`, no CSP; `goMdata()` opens `https://t-data-monitor-web.hiswapgo.com/?token=<live session token>` — token leaked in a URL to a test domain | Confirmed in code |
+| W-03 | Passwords sent as unsalted MD5 (login + reset) | Confirmed in code |
+| W-04 | No CAPTCHA / no client-visible rate limiting on login, SMS-code send, or forgot-password (client-only 60 s countdown) | Unconfirmed server-side |
+| W-06 | Authorisation client-side only in the frontend (`roleOps` in `localStorage`, `hasPermission()` vs a static menu list) | Unconfirmed server-side — the single question behind every row below: does the server re-check role/ownership per endpoint? |
+| W-10 | Sensitive session data persisted in `localStorage` (token, full login-response JSON, `roleOps`, merchant code); `GET /refreshToken` defined but never called | Confirmed in code |
+| H-2 | `POST /account/adminUpdatePwd/{accountId}` (+ `/account/resetPwd`, `/account/save`, `/account/delete`, `/account/list`) — change **any** operator account's password by ID | Present in code; server-side role check unconfirmed |
+| H-3 | `POST /role/save|update|delete|permissionConfig`, `/role/allMenus`, `/role/list|pageList` — role definitions and permission grants editable through the API | Present in code; server-side check unconfirmed |
+
+A token is the only credential the server is seen to check. H-2/H-3
+are the escalation primitives: if W-06 holds server-side, a
+low-privilege token can change another operator's password or grant
+itself admin permissions, and then call any battery/cabinet endpoint
+below. The local mock (7/7 chains) and the local live-protocol server
+(58/58 tests) demonstrate these chains in principle only, on
+synthetic data, localhost-only.
+
+#### 7.10.2 Battery on the Haitai web
+
+Web groups (API-MAP): `battery` (19 paths), `batteryAlarm` (2),
+`batteryInteractionLog` (1), `batteryLog` (1), `batteryStorage` (1),
+`batteryVersion` (3), plus `op/battery` cell/trajectory and
+`asset/battery/export`. APK hits: 0 for every path in this section
+except the control/read endpoints already in §7.2 (B-SRV-1…9).
+
+| # | Item | Endpoints (web, `/manage` prefix) | What it can do | Confirmed? |
+|---|---|---|---|---|
+| WB-1 | **Firmware upgrade** | `POST /battery/control/upgrade`, `/battery/control/upgradeRetry`; `POST /batteryVersion/upload?name=`; `GET /batteryVersion/fileList`, `/batteryVersion/upgradeList` | Upload a firmware file, then trigger (and retry) an upgrade of batteries. Upload path + upgrade trigger in the same API | Present in code; signature verification, who may call it, and what the firmware must be are **unconfirmed** (U-C) |
+| WB-2 | **`setReportServer`** | `POST /battery/control/setReportServer` | Tell a battery which server to report to | Present in code; whether firmware honours it, and what validation applies to the target, **unconfirmed** (U-D) |
+| WB-3 | **Bulk inventory** | `POST /battery/add`, `/battery/update`, `/battery/delete`, `/battery/import`, `/battery/export`, `/battery/exportOffline`; `POST /battery/assignWarehouse/import`, `/battery/assignWarehouse/validate`; `POST /battery/model/save|list|delete`, `GET /battery/model/dropdown/list` | Create/edit/delete/import/export battery records and models at scale; assign packs to warehouses (import + a separate validate step); export works offline too | Present in code; server-side checks unconfirmed. Export = bulk battery data exfil (H-4) |
+| WB-4 | **Cell info + trajectory** | `POST /op/battery/batteryCellInfo`, `/op/battery/batteryTrajectory` | Per-cell info and GPS movement history for a battery by SN/ID | Present in code (web API map only, 0 APK hits); trajectory = a battery's track — sensitive by design |
+| WB-5 | **Logs + alarms** | `POST /batteryLog/list`, `/batteryAlarm/list`, `GET /batteryAlarm/code/list`, `GET /batteryInteractionLog/list`, `GET /batteryStorage/list`, `GET /fault/asset/report/battery` | Battery logs, alarm lists + alarm-code catalogue, interaction logs, storage lists, fault asset report | Present in code; the audit trail that would show WB-1…WB-3 abuse — and a read path for learning usage patterns |
+| WB-6 | **Control + read (shared with §7.2)** | `POST /battery/control/restart`, `/battery/control/setMos`, `/battery/control/setBuzzer`; `GET /battery/detail/{sn}`, `POST /battery/list` | Remote restart / MOS / buzzer by SN; full detail incl. `lonLat`, `cfet`/`dfet`, `phone`, `userId` | Present in code (also in APK, B-SRV-1…3, B-SRV-8); `detail` returns location + owner's phone by SN |
+
+New detail vs §7.2: `upgradeRetry`, `/batteryVersion/upload?name=`
+(query-string name), `fileList`/`upgradeList` as separate reads,
+`assignWarehouse/import` + `validate`, `exportOffline`, model
+dropdown list, `asset/battery/export`, and the fault asset report.
+
+#### 7.10.3 Cabinet on the Haitai web
+
+Web groups (API-MAP): `cabinet` (25 paths), `cabinetDevice` (5),
+`cabinetDoorEvent` (1), `cabinetInteractionLog` (1), `cabinetMerge`
+(3), `cabinetSoc` (2), plus `op/cabinet` onshelf/offshelf,
+`site/cabinet`, `home/cabinetStatistics`, `fault/asset/report/cabinet`.
+APK hits: 0 for every path in this section except the control/read
+endpoints already in §7.4 (C-SRV-1…9).
+
+| # | Item | Endpoints (web, `/manage` prefix) | What it can do | Confirmed? |
+|---|---|---|---|---|
+| WC-1 | **Bulk threshold set** | `POST /cabinet/control/set/threshold/batch`, `/cabinet/control/threshold/targets` | Set low-battery thresholds **in bulk** across cabinets | Present in code; mis-set thresholds change which packs the system treats as swappable |
+| WC-2 | **Sign-order create/validate** | `POST /cabinet/signOrder/create`, `/cabinet/signOrder/validate` | Create and validate delivery sign orders from the web (second sign-order path beyond the APK's flow/sign orders, §7.4 C-SRV-4/5) | Present in code; validation logic lives server-side |
+| WC-3 | **Cabinet merge** | `POST /cabinetMerge/pageList|save|update` | Merge cabinet records — two cabinets become one | Present in code; record-merge is a classic integrity risk |
+| WC-4 | **SOC + exports** | `GET /cabinetSoc/list`, `/cabinetSoc/export`; `POST /cabinet/export`, `/cabinet/exportReport`, `/cabinet/exportEfficiency`, `/cabinet/exportFaultDoors`, `/cabinet/disable-state/export`, `GET /cabinet/efficiency` | Fleet SOC in one call; export cabinets, reports, efficiency, fault-door lists, disabled-state lists | Present in code; bulk cabinet data exfil (H-4) |
+| WC-5 | **Door-event + interaction logs** | `GET /cabinetDoorEvent/list`, `/cabinetInteractionLog/list` | Door-open events + interaction logs per cabinet | Present in code; the audit trail that would show open-all abuse (C-SRV-3) |
+| WC-6 | **Cabinet-device management** | `POST /cabinetDevice/add|delete|import|list|update`; `POST /cabinet/model/save|list|delete`, `GET /cabinet/model/dropdown/list`; `GET /cabinet/snList`, `/cabinet/batterySn`; `GET /cabinet/networkRecommendation/map`, `/cabinet/homepage/list`, `/cabinet/opList` | Manage cabinet devices (cameras/sensors), models, SN lists, battery-in-cabinet lookup, network/coverage recommendation map, kanban + operation logs | Present in code |
+| WC-7 | **Onshelf / offshelf** | `POST /op/cabinet/onshelf`, `/op/cabinet/offshelf` | Put a cabinet into / out of service | Present in code (also in APK, §7.4 C-SRV-7); availability toggle for a whole cabinet |
+| WC-8 | **Site + statistics** | `POST /site/cabinet/add|remove`, `GET /site/cabinet/list/{siteId}`, `POST /site/cabinet/status`; `GET /home/cabinetStatistics`, `/fault/asset/report/cabinet` | Attach/detach cabinets to sites, site-level status, fleet cabinet statistics, fault asset report | Present in code (site paths also in APK, §7.4 C-SRV-9) |
+
+New detail vs §7.4: `threshold/targets`, `cabinet/efficiency`,
+`disable-state/export`, `networkRecommendation/map`, `snList`,
+`batterySn`, `cabinetDevice` as its own group, and the fault asset
+report for cabinets.
+
+#### 7.10.4 What gates web battery + cabinet (summary)
+
+Every endpoint in §7.10.2/§7.10.3 takes the same `satoken:` header
+and is gated, in the frontend, only by W-06 (client-side `roleOps`)
+plus H-2/H-3 (admin password / role config). There is no separate
+per-endpoint auth visible in the web code. So the live question for
+the whole web battery + cabinet surface is one question, already
+recorded as U-A: **does the server re-check role/ownership per
+endpoint?** One authorised live request — a low-privilege token
+calling an admin endpoint and observing 403 vs 200 — settles it for
+the endpoint tested, not for all of them. Until then, every web
+battery/cabinet row above is "present in code, live enforcement
+unconfirmed". The cabinet↔server channel itself remains unknown
+(U-F): every cabinet command in §7.4/§7.10.3 ends at the server, and
+what the server says to the cabinet is in no code examined here.
