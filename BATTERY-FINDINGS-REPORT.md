@@ -75,6 +75,16 @@ Top findings:
 9. **Working code was delivered and tested.** A pure Kotlin parser, an
    Android BLE client sketch, and an executable Python mirror whose tests
    pass 55/55.
+10. **Potential sweep (§7, 2026-12-05).** Every state-changing surface
+    was inventoried — battery BLE (5 commands, closed set), battery
+    server, cabinet server (no cabinet BLE, re-verified), plus
+    admin/role/user/money/motorcycle/NFC/camera/OTA surfaces. New
+    headline items: web-only battery firmware upgrade
+    (`/battery/control/upgrade` + `/batteryVersion/upload`), web-only
+    `setReportServer` (retarget a battery's reporting), web-only admin
+    password change (`/account/adminUpdatePwd/{id}`) and role config
+    (`/role/permissionConfig`) — none of them in the APK, all
+    unconfirmed server-side.
 
 ---
 
@@ -1029,3 +1039,274 @@ Notation: `Req → Resp` means request body / path+query params → `Result<Resp
 10. Map-body keys for `batteryAlarm/list`, `asset/inbound|outbound|updateStatus`, `userMotorcycle/add`, reward `withdrawal/apply`, `station/list`.
 11. Cookie names set by the server; whether the server checks device integrity at login; whether the release build is debuggable.
 12. The cabinet↔server channel itself (cabinet firmware / server code) — not in this APK by construction.
+
+---
+
+## 7. Potential sweep (2026-12-05) — every state-changing surface, BLE + server
+
+**Method (skills used).** This section was built with the saved skill
+catalog (`~/workspace/awesome-muse-skills/`): `reverse-engineer`
+(defensive RE — behaviour-first, decompiler distrusted, bytecode
+verified where a decode matters), `bug-bounty-hunter` (bounty-report
+style: impact, prerequisites, confirmed vs unconfirmed — written for a
+program owner, not as exploit instructions), `red-team-tools` +
+`api-fuzzing-bug-bounty` (red-team lens on the control surfaces, attack
+chains **in principle only**), `security-auditor` / `security-pro-dev` /
+`owasp-security` (auth / IDOR / privilege framing, OWASP Top 10
+mapping), `malware-analyst` (static code analysis only — no exploit
+development). No live testing was done for this section: no live login,
+no live API call, no live BLE connection. Everything below is either
+**confirmed in code** (APK bytecode / decompile, or web frontend
+bundles) or labelled **unconfirmed (server-side)** where only a live,
+authorised test can settle it. Sniffing records remain excluded (see
+header). No secret values are reproduced anywhere in this report.
+
+**Scope note — two sources, do not conflate them.** `APK` = present in
+Swap Assistant v1.33.0 (`jadx-out/`). `Web` = present only in the
+management web frontend's public JS bundles
+(`~/workspace/swap-manage-web-inspect/API-MAP.md`, 481 paths in 94
+groups) and **absent from the APK** (verified by grep: 0 hits in
+`jadx-out/`). A web-only endpoint is real API surface on the same
+backend, but the APK never calls it — it is reachable only from the web
+app (or by a direct API call with a token). `Auth` below means the
+client-side prerequisite as seen in code; whether the **server**
+re-checks role/ownership per endpoint is **unconfirmed** in every case
+(W-06 in the web findings).
+
+### 7.1 Battery — BLE side: exhaustive characteristic/command inventory
+
+Every `89xx` string occurs exactly once in the DEX, all in `of3`
+static init (`of3.java:17-28`): `8900`–`8910` inclusive. There is no
+other battery BLE surface in the app. The only BLE write path in app
+code is `ff0.java` (two `writeCharacteristic` calls, both write-type 2
+— see §5.1). The only command dispatcher is `fg3.c`
+(`jadx2/fg3.java:166-230`, decompile): it maps the command object to
+bytes and throws `p81` for anything else, so **the BLE command space
+is closed — exactly five command types exist, no hidden 0x14+ command
+is constructible through this code**.
+
+| # | Item | Where | Channel / auth | What it can do | Confirmed? | Why potential |
+|---|---|---|---|---|---|---|
+| B-BLE-1 | **Auth — 17× `0xFF` to 8901** | `of3.j`, `cg3` | BLE, no secret | Anyone in range who connects is "authenticated" | confirmed [bytecode] | Weakest link: gates every command below, and it is not a gate at all |
+| B-BLE-2 | **Sleep `10 01 0A`** | `my5` → `fg3.c` else-branch | BLE, post-auth | Puts BMS to sleep (wake behaviour unknown) | confirmed (bytes); **no caller** | Reachable only by calling `fg3.c` directly with the `my5.a` singleton — no UI toggle exists (`q80`/`qn6` expose only the four toggles below). Dead code or a hidden trigger; a live probe decides |
+| B-BLE-3 | **Charge MOS `11 01 0B/0A`** | `jy5`, `m80.java` toggle → `bb0.a` → `fg3.c` | BLE, post-auth | Enables/disables charging input | confirmed [bytecode] | Can stop a battery charging; off while in a cabinet = a pack that never recharges |
+| B-BLE-4 | **Discharge MOS / Power Switch `12 01 0B/0A`** | `ky5` + `ly5`, `n80`/`o80` toggles | BLE, post-auth | **Cuts battery output — bike loses power** | confirmed [bytecode] | Highest-impact BLE primitive. Two UI toggles, one byte sequence (alias or copy-paste bug, §2.8) |
+| B-BLE-5 | **Buzzer `13 01 0B/0A`** | `iy5`, `l80.java` toggle | BLE, post-auth | Sounds the pack buzzer | confirmed [bytecode] | Lowest-impact control; the safe first live test of the command path |
+| B-BLE-6 | **8902 pack status (read)** | `qf3` poll loop | BLE, post-auth | Full pack state: V/A/SOC/SOH/speed/temps/cell count/BMS status/fault flag | confirmed | Read-only, but the data (SOC, location-adjacent speed/state) is sensitive if exposed |
+| B-BLE-7 | **8903/8904/8907 cell voltages (read)** | `fg3.j` | BLE, post-auth | Per-cell mV for up to 30 cells | confirmed | Read-only; cell data reveals pack health/age |
+| B-BLE-8 | **8905/8906 fault registers (read+notify)** | `qf3` case 6, only when fault flag set | BLE, post-auth | 19 fault codes as bitfields | confirmed (decoding); never live-observed | Read-only; fault bits are the only in-band fault signal — and they are **never sent to the server** (§5.2) |
+| B-BLE-9 | **8908 (read, never read by app)** | `of3` builds + discards UUID | BLE, post-auth | 5 bytes, byte 0 live | confirmed (unknown) | Only unread live data on the device; see §5.2 (cycle-count hypothesis now weak) |
+| B-BLE-10 | **8909 (does not exist)** | `of3` builds + discards UUID | — | Nothing — dead code | confirmed | Rules out a hidden 8909 channel in this build |
+| B-BLE-11 | **Nordic UART 6e400002/6e400003** | Device GATT only | BLE, no app code | Unknown — app never touches it | confirmed (app side); firmware liveness unknown | Only untested BLE write surface on the device; live probe needed (§5, item 11) |
+| B-BLE-12 | **Device Info 0x2A00/2A23/2A24/2A28 (read)** | GATT table | BLE, pre-auth (no auth needed to read) | Name (truncated to 20 B), MAC, model, firmware | confirmed | Fingerprinting before auth: model + firmware + serial are readable by any scanner in range |
+| B-BLE-13 | **Command gate — "Device not ready"** | `fg3.c` (`sy5` state check), `bb0.a` ("Not connected to any device") | BLE | Commands rejected unless handshake succeeded | confirmed [jadx] | The only client-side gate on B-BLE-2…5 — and it falls as soon as the trivial auth passes |
+
+**New nuance on Sleep (B-BLE-2).** The dispatcher does handle
+`my5`: `if (!jp3.r(ny5Var, my5.a)) throw p81(); bArr = {16, 1, 10}`.
+So Sleep is *dispatchable* in code, just *unreachable from the UI* —
+the debug screen's `q80` ViewModel exposes `togglePower`,
+`toggleChargeMos`, `toggleDischargeMos`, `toggleBuzzer` (`qn6.java`
+method references) and no `toggleSleep`, and no other caller of
+`bb0.a` with a `my5` was found (callers of `bb0.a`: `l80`/`m80`/
+`n80`/`o80` only). A rebuilt client (or a direct call) could send it
+without any app change to the firmware path.
+
+### 7.2 Battery — server side: every endpoint that can change or reveal a battery
+
+`Auth` = operator token (`satoken:` header) unless stated. Server-side
+role/ownership re-check: **unconfirmed** for all rows.
+
+**In the APK (`cb0.java`, `OpService.java`) — confirmed:**
+
+| # | Endpoint | What it can do | Potential |
+|---|---|---|---|
+| B-SRV-1 | `POST manage/battery/control/restart` `{plat, sn, type}` | Remote restart of a battery by SN | Reboot a pack remotely; `plat`/`type` meanings unknown — a wrong value's effect is untested |
+| B-SRV-2 | `POST manage/battery/control/setMos` `{plat, sn, type}` | Remote MOS on/off by SN — server mirror of B-BLE-3/4 | Same impact as the BLE switch, **without BLE range** — any SN, from anywhere, with a token |
+| B-SRV-3 | `POST manage/battery/control/setBuzzer` `{plat, sn, type}` | Remote buzzer by SN | Remote annoyance / signalling; also a liveness probe for the server→battery channel |
+| B-SRV-4 | `POST manage/op/battery/bind` / `unbind` (`BindBatteryReq{sn, phone, des, type}`) | Attach/detach a battery to a phone/user | Reassigns ownership linkage; unbind may strand a battery from its rider |
+| B-SRV-5 | `POST manage/op/battery/exchange` `{sn, oldSn, newSn, phone, type}` | Records a swap server-side | The swap itself; decompiled quirk `newSn == sn` (§5.4) — if real, exchanges may record the wrong serial |
+| B-SRV-6 | `POST manage/op/battery/usedSet` `{phone, type}` | Sets battery type for a user | Changes what the system thinks a rider uses |
+| B-SRV-7 | `POST manage/op/battery/batteryLife` / `batteryFault` (`BatteryInfoReq{id, userId}`) | Life time-series + fault list (`BatteryWarnDto{alarmDesc, solution, time}`) | Read-only, but `batteryFault` has **no UI consumer** in the APK — a dead read path; fault data exists server-side and is never shown |
+| B-SRV-8 | `POST manage/batteryLog/list`, `manage/batteryAlarm/list`, `GET manage/batteryAlarm/code/list`, `GET manage/battery/detail/{sn}`, `POST manage/battery/list` | Logs, alarms, full detail incl. `lonLat`, `cfet`/`dfet`, `phone`, `userId`, `bindTime` | Read-only; `detail` returns a battery's **location + owner's phone** by SN — sensitive by design, hence the IDOR question (§7.7) |
+| B-SRV-9 | `POST manage/op/battery/batteryCellInfo` / `batteryTrajectory` | Per-cell info + GPS trajectory by battery | **Web API map only — 0 hits in the APK.** Trajectory = a battery's movement history. If the server enforces nothing beyond the token, any token can pull any battery's track |
+
+**Web-only battery endpoints (API-MAP `battery` group, 0 hits in the APK) — confirmed present in the web frontend, unconfirmed live:**
+
+| # | Endpoint | What it can do | Potential |
+|---|---|---|---|
+| B-WEB-1 | `POST /battery/control/setReportServer` | Tells a battery which server to report to | **Redirects a battery's telemetry/reporting** — if accepted, a pack could be pointed at an attacker-controlled endpoint |
+| B-WEB-2 | `POST /battery/control/upgrade`, `upgradeRetry`; `GET /batteryVersion/fileList`, `/batteryVersion/upgradeList`; `POST /batteryVersion/upload` | **Firmware upgrade of batteries + firmware file upload** | Highest-impact server surface in this sweep: a malicious or wrong firmware image pushed to packs. Upload path + upgrade trigger in the same API |
+| B-WEB-3 | `POST /battery/add`, `/battery/update`, `/battery/delete`, `/battery/import`, `/battery/export`, `/battery/exportOffline`, `/battery/model/save|list|delete`, `/battery/assignWarehouse/import|validate` | Create/edit/delete/import/export battery records and models | Inventory manipulation at scale (bulk import); export = bulk battery data exfil |
+| B-WEB-4 | `GET /batteryInteractionLog/list`, `/batteryLog/list`, `/batteryStorage/list` | Interaction + storage logs | Audit trail — also a read path an attacker would use to learn usage patterns |
+
+### 7.3 Cabinet — BLE side: re-verified exhaustive negative
+
+**There is no cabinet BLE. Re-verified for this sweep, with
+search evidence (not just the earlier claim):**
+
+- The BLE layer files (`gf0.java`, `fg3.java`, `of3.java`, `cg3.java`,
+  `qf3.java`) contain **zero** occurrences of `cabinet` / `Cabinet`.
+- No file matching `*cabinet*` / `*station*` / `*door*` / `*swap*`
+  in `jadx-out/` references `BluetoothGatt`, `BluetoothAdapter`, or
+  any BLE scan/connect call.
+- The only UUID factory (`of3.a`) is called only with
+  `"8900"`–`"8910"`; the only BLE service the app ever opens is
+  0x8900 (battery) plus the device's generic/UART services it never
+  uses.
+- Conclusion stands: **a cabinet cannot be opened, read, or controlled
+  over BLE from this app, or from any code in it.** Any cabinet attack
+  surface is server-side (§7.4) or in the cabinet's own firmware /
+  network channel, neither of which is in this APK (§5, item 10).
+
+### 7.4 Cabinet — server side: every endpoint that can open or change a cabinet
+
+**In the APK (`CabinetService.java`, `OpService.java`) — confirmed:**
+
+| # | Endpoint | What it can do | Potential |
+|---|---|---|---|
+| C-SRV-1 | `POST manage/cabinet/control/set/swap` (`CabinetSwapOpReq{id, doorId, plat, type, des}`) | Opens **one slot** for a swap | Opens a physical door. `type`/`plat` values the UI sends were not found — the parameter space is open |
+| C-SRV-2 | `POST manage/cabinet/control/set/base` (`CabinetDeviceOpReq{id, plat, type, value}`) — codes `OPEN="04"`, `DISABLE="06"`, `ENABLE="07"`, `RESTART="200"`, `SET_THRESHOLD="201"`, `SET_VOLUME="202"` | Generic cabinet command: open a door, disable/enable a cabinet, restart it, set low-battery threshold, set volume | A small code vocabulary with physical effects: `OPEN` = door, `DISABLE` = cabinet out of service, `RESTART` = reboot, `SET_THRESHOLD` = when packs count as low |
+| C-SRV-3 | `POST manage/cabinet/control/open/all` (`CabinetOpenAllDoorReq{id, longitude, latitude, plat, des}`) | Opens **every door** of a cabinet | Highest-impact cabinet primitive — all slots at once. Sends the operator's GPS coordinates (proximity check, inferred — whether the server verifies them is unconfirmed) |
+| C-SRV-4 | `POST manage/cabinetFlowOrder/create|list|cancel`, `/outbound`, `/inbound`; `GET /detail/{id}` | Cabinet transfer orders (move cabinets between holders/cities) | Logistics state changes; `status` is a server int with no client enum |
+| C-SRV-5 | `POST manage/cabinetSignOrder/list|sign|shortageSign`; `GET /detail/{id}` | Delivery sign-off, incl. shortage claims (`signImages`, `shortageReason`) | Financial/logistics attestation — a false sign-off or shortage claim moves liability |
+| C-SRV-6 | `POST manage/cabinet/bindCamera`, `unbindCamera`; `GET manage/cabinet/boundCamera/{cabinetId}` | Bind a camera device to a cabinet | Links surveillance to a cabinet; unbind removes it |
+| C-SRV-7 | `POST manage/op/cabinet/onshelf`, `offshelf` | Put a cabinet into / out of service | Availability toggle for a whole cabinet |
+| C-SRV-8 | `POST manage/cabinet/list`, `GET manage/cabinet/detail/{sn}`, `POST manage/cabinet/homepage/list`, `/statistics`, `/opList` | List/detail/kanban/operation logs, incl. `doorList[]` with per-door `soc`, `batterySn`, `doorStatus`, `boxStatus`, `lonLat` | Read-only; `detail` exposes every door's battery SN + SOC + location — the inventory an attacker needs before C-SRV-1…3 |
+| C-SRV-9 | `POST manage/site/cabinet/add|remove`, `GET manage/site/cabinet/list/{siteId}`, `POST manage/site/cabinet/status`, `manage/site/startOperation| suspendOperation/{siteId}` | Attach/detach cabinets to sites, set status, start/suspend a whole site | Site-level availability control |
+
+**Web-only cabinet endpoints (API-MAP `cabinet` group, 0 hits in the APK for the new ones) — confirmed present in the web frontend, unconfirmed live:**
+
+| # | Endpoint | What it can do | Potential |
+|---|---|---|---|
+| C-WEB-1 | `POST /cabinet/control/set/threshold/batch`, `/cabinet/control/threshold/targets` | Set low-battery thresholds **in bulk** | Mass threshold change across cabinets — mis-set thresholds change which packs the system treats as swappable |
+| C-WEB-2 | `POST /cabinet/signOrder/create`, `/cabinet/signOrder/validate` | Create/validate sign orders from the web | Second sign-order path, beyond the APK's — validation logic lives server-side |
+| C-WEB-3 | `POST /cabinet/add`, `/cabinet/import`, `/cabinet/export`, `/cabinet/exportFaultDoors`, `/cabinet/exportReport`, `/cabinet/exportEfficiency`, `/cabinet/disable-state/export`, `/cabinet/model/save|list|delete`, `/cabinet/snList`, `/cabinet/batterySn` | Create/import/export cabinets and models; export fault-door lists and reports | Bulk cabinet data exfil; import = mass cabinet creation |
+| C-WEB-4 | `POST /cabinetMerge/pageList|save|update` | Merge cabinet records | Record-merge is a classic integrity risk (two cabinets become one) |
+| C-WEB-5 | `GET /cabinetSoc/list`, `/cabinetSoc/export` | Cabinet SOC overview | Fleet SOC in one call |
+| C-WEB-6 | `GET /cabinetDoorEvent/list`, `/cabinetInteractionLog/list` | Door-open events + interaction logs per cabinet | Audit trail of every door opening — the log that would show C-SRV-3 abuse |
+| C-WEB-7 | `POST /cabinetDevice/add|delete|import|list|update` | Manage cabinet devices (cameras/sensors?) | Device inventory control |
+| C-WEB-8 | `GET /cabinet/networkRecommendation/map` | Network/coverage recommendation map | Planning data; low direct impact |
+
+### 7.5 Other potential code — anything that can change state, open something, move money, or control hardware
+
+**In the APK — confirmed:**
+
+| # | Item | Where | What it can do | Potential |
+|---|---|---|---|---|
+| O-APK-1 | **Motorcycle remote start/lock** `POST manage/control/start {sn, start}`, `manage/control/lock {sn, lock}` | `yd2.java` | Start / lock a bike remotely by SN | A compromised token can move bikes, not just batteries (§3.3 item 12). Int values untraced |
+| O-APK-2 | **User↔motorcycle bind/unbind** `manage/userMotorcycle/bind|unbind {sn, phone, des}`, `add`, `list` | `i48.java` | Attach/detach a rider to a bike by phone + SN | Ownership linkage, by phone number — no ownership proof visible client-side |
+| O-APK-3 | **User money: deposits & packages** `manage/user/allocateDeposit`, `allocatePackage`, `assignUserBenefits`, `userPackage`, `userPackagePage`; `manage/lateFee/pageList`, `lateFee/clr {id, remark}` | `t48.java` | Allocate deposits/packages to a user, clear late fees | Money movement: clearing a late fee (`clr`) is a financial write by ID + remark |
+| O-APK-4 | **Coupons** `manage/couponRecord/op/send {id, number, phone}`, `expired {des, id}` | `rl1.java` | Send a coupon to a phone, expire one | Value issuance by phone number |
+| O-APK-5 | **Reward withdrawal** `manage/motorcycleRewardWithdrawal/withdrawal/apply` (map keys untraced), `cardInfo`, `withdrawCountdown`, `rewards/list`, `applyList` | `c55.java` | Apply to withdraw reward money to a bank card (`cardInfo` returns account name/bank/number) | Money-out path; `apply` body keys untraced — the highest-value financial primitive in the APK |
+| O-APK-6 | **Product order** `POST manage/product/order/add {amount, areaCode, batterySn, motorcycleSn, phone}` | `k85.java` | Create a paid product order | Money + asset linkage in one call |
+| O-APK-7 | **Asset / flow orders** `manage/flowOrder/deploy|outBound|stockIn|sign|transfer|reportException`, `manage/asset/inbound|outbound|updateStatus` | `gy.java` | Move warehouse assets between holders, sign receipts, report exceptions | Supply-chain state; a false sign/receipt moves assets on paper |
+| O-APK-8 | **Charging piles** `manage/pile/onshelf|offshelf`, `list`, `detail` | `y01.java` | Put charging piles in/out of service | Infrastructure availability |
+| O-APK-9 | **Stations / sites** `manage/station/save` (booleans as 1/2), `manage/site/save|startOperation|suspendOperation` | `m57.java`, `OutletService.java` | Create/edit stations and sites, start/suspend operation | Site-level control; `station/save` conventions only visible in bytecode |
+| O-APK-10 | **Rental/shop (ebike host)** `POST op/bind {orderId, shopId, sn}`, `rental/review {id, remark, status}` | `jb6.java` | Bind a rental order to a shop/SN, approve/reject rental reviews | Rental authorisation decision by ID |
+| O-APK-11 | **File upload** `POST /manage/files/upload/multi` (multipart) | `vq2.java` | Upload files, returns `{name, url}` | The only file-upload primitive — upload content + returned URLs feed survey images, sign images, etc. |
+| O-APK-12 | **LoginReq `toString()` logs the credential hash** | `LoginReq.java:141` (`", pwd=", str3`) | Kotlin data-class `toString()` includes `pwd` (the MD5 hex) | Any log line printing the request leaks the password hash — and MD5 unsalted means a weak password is recoverable from it |
+| O-APK-13 | **Hidden debug battery screens** `BatteryBleInfoRoute(sn)`, `BatteryBleListRoute` | `m70.java`, `o70.java`, `x6.java`, `r80.java`, `qn6.c` | Full BLE battery detail in the release build, reachable by typed route | Entry point untraced; a debug surface shipping in release (§3.3 item 5) |
+| O-APK-14 | **Camera bind** (APK side) | `CabinetService.java` | See C-SRV-6 | Surveillance linkage |
+
+**Web-only (API-MAP, 0 hits in the APK for the listed paths) — confirmed present in the web frontend, unconfirmed live:**
+
+| # | Item | Where (web) | What it can do | Potential |
+|---|---|---|---|---|
+| O-WEB-1 | **Admin password change** `POST /account/adminUpdatePwd/{accountId}`, plus `/account/resetPwd`, `/account/updatePwd`, `/account/save`, `/account/delete`, `/account/list` | `account` group (11) | Change **any** operator account's password by ID | Privilege/account takeover if server-side role check is missing (H-2 in the extreme sweep). **Not in the APK at all** — web-only admin surface |
+| O-WEB-2 | **Role / permission config** `POST /role/save|update|delete|permissionConfig`, `/role/allMenus`, `/role/list|pageList` | `role` group (7) | Create/edit/delete roles and their permission grants | Self-grant of admin permissions if the server trusts the client (H-3). **Not in the APK** |
+| O-WEB-3 | **User primitives by ID** `GET /user/detail/{id}`, `/user/list`, `/user/replacePhone`, `/user/bind|unbind|bindCar|unbindCar|exchangeCar`, `/user/deposit/refund`, `/user/allocate*`, `/user/extensionTime`, `/user/importPackageDays`, `/user/export`, `/user/member/export`, `/user/lost/export`, `/user/abnormal/export`, `/user/packageOrder/export` | `user` group (26) | Read any user by ID, change their phone, rebind their bike/car, refund their deposit, export bulk user data | IDOR surface (H-5) + money (`deposit/refund`) + bulk PII export, all by ID |
+| O-WEB-4 | **Motorcycle OTA + config** `POST /motorcycle/ota`, `/motorcycle/config/save|remove`, `/control/ota`, `/control/version/add|delete|update|status|list` | `motorcycle` (16), `control` (11) | **Over-the-air firmware/config for motorcycles** and version management | Vehicle firmware update from the web — parallel to B-WEB-2 for batteries |
+| O-WEB-5 | **NFC cards** `POST /nfcCard/bind|unbind|save|delete|update`, `/nfcCard/list`, `/nfcCard/export` | `nfcCard` group (7) | Bind/unbind NFC cards (physical access tokens) | Physical-access credential management |
+| O-WEB-6 | **Financial review** `POST /financial/review`, `/financial/order/export`, `/financial/userBill/list`, `/financial/userWithdraw/list` | `financial` group (5) | Review financial orders/withdrawals, export order data | Money-approval path |
+| O-WEB-7 | **Forgot-password flow** `POST /forgotPwd`, `/sendForgotPwdSmsCode`, `/account/codeLogin`, `/account/codeLogin/code/send` | `forgotPwd`, `account` groups | Password reset by phone + SMS code | Account recovery = account takeover if SMS code handling is weak (no CAPTCHA / rate limit visible client-side, W-04) |
+| O-WEB-8 | **Money-in** `POST /biz/user/amount/add` | `biz` group (1) | Add amount to a user's balance | Direct balance manipulation |
+| O-WEB-9 | **Bluetooth swap records** `POST /btSwap/add|del`, `/btSwap/sns`, `/btSwap/cities` | `btSwap` group (4) | Manage Bluetooth-swap records by SN | A second swap-record path, distinct from `rentRecord` |
+| O-WEB-10 | **Camera downloads** `POST /camera/addDownLoadTask`, `/camera/getDownloadUrl`, `/camera/getDownloadProcess`, `/camera/listV2`, `/camera/onlineStatus` | `camera` group (13) | Download camera footage by task | Surveillance footage access — **not in the APK** (0 hits for `camera/getDownloadUrl`) |
+| O-WEB-11 | **Agent money** `/agentWithdraw`, `/agentCommissionConf`, `/agentProfitRule`, `/agentBill`, `/agentOrder`, `/agentPackage` | API-MAP agent groups | Agent withdrawals, commissions, profit rules | Agent payout surface |
+| O-WEB-12 | **Asset applications** `/assetApplication/*` (26 paths: create/review/confirmLease/transferShipment/…) | `assetApplication` group (26) | Full asset-application workflow incl. lease confirmation and shipment transfer | Supply-chain + lease attestation at scale |
+
+### 7.6 Attack chains (in principle only — no live testing)
+
+These chains are **coherence arguments**, not tested exploits. Each
+was demonstrated against the localhost mock in
+`~/workspace/swap-manage-web-inspect/local-test/` (7/7 chains,
+exit 0) and against the local live-protocol server in
+`~/workspace/swap-manage-web-inspect/server/` (58/58 tests) — both
+synthetic, localhost-only. None was attempted against a live server.
+
+1. **BLE proximity → battery off.** In BLE range, connect → 17×`0xFF`
+   auth → `12 01 0A` (B-BLE-4). Prerequisite: physical proximity.
+   Impact: a bike loses power. No credential needed at all.
+2. **Stolen token → server battery/cabinet control.** A token leaked
+   (e.g. the URL leak in the web findings) replays as `satoken:` and
+   calls B-SRV-2 / C-SRV-3. Prerequisite: a token. Impact: remote
+   battery off / all cabinet doors open, from anywhere.
+3. **Low-privilege token → admin endpoints.** If the server does not
+   re-check roles, an operator token calls O-WEB-1 (`adminUpdatePwd`)
+   or O-WEB-2 (`permissionConfig`) and escalates. Prerequisite:
+   any valid low-privilege token. **Status: unconfirmed** — one
+   authorised live request (403 vs 200) settles it.
+4. **IDOR by ID.** Sequential IDs on O-WEB-3 (`/user/detail/{id}`,
+   `/user/deposit/refund`) and B-SRV-8 (`/battery/detail/{sn}`).
+   Prerequisite: a token. **Status: unconfirmed** server-side.
+5. **Firmware push.** With an admin-capable token, B-WEB-2
+   (`/batteryVersion/upload` + `/battery/control/upgrade`) or O-WEB-4
+   (`/motorcycle/ota`) pushes firmware to packs/bikes. Prerequisite:
+   admin token + a firmware image. **Status: unconfirmed** — the
+   upload/upgrade flow's server-side checks were never observed.
+6. **Demo-credential entry.** Web finding W-01 (hardcoded demo
+   credentials auto-filled via `?isDemo=`) — if the account is valid
+   in production, it is a no-prerequisite full login, and chains 2–5
+   follow. **Status: unconfirmed live; credential values withheld.**
+
+### 7.7 OWASP mapping (auditor framing)
+
+| OWASP Top 10 (2021) | Where it lands here |
+|---|---|
+| A01 Broken Access Control | B-SRV-2/3, C-SRV-1…3, O-WEB-1…3 — IDOR by SN/ID, client-side-only role checks (W-06) |
+| A02 Cryptographic Failures | Unsalted MD5 passwords; 17×`0xFF` BLE "auth"; tokens in localStorage / URLs |
+| A03 Injection | No injection point confirmed in this sweep (no SQLi/XSS sink found in app code; web `v-html` absent) — not a clean bill, just no evidence |
+| A04 Insecure Design | BLE auth with no secret; cabinet open-all as a single call; firmware upgrade + upload in one API |
+| A05 Security Misconfiguration | Missing security headers (W-05); debug battery screens in release; no CSP |
+| A06 Vulnerable Components | Vue 2.7 / Element UI EOL in the web build (W-09) |
+| A07 Identification & Authentication Failures | No CAPTCHA/rate limiting visible (W-04); no token refresh; SMS-code login |
+| A08 Software & Data Integrity Failures | Firmware upgrade path (B-WEB-2, O-WEB-4) with no integrity evidence in client code; no signing observed |
+| A09 Logging & Monitoring Failures | BLE faults never sent to server; `batteryFault` endpoint has no UI consumer; interaction logs exist server-side but were never observed being reviewed |
+| A10 SSRF | No SSRF vector found in this sweep |
+
+### 7.8 New unknowns from this sweep (add to §5)
+
+- **U-A.** Whether the server re-checks role/ownership on **any**
+  state-changing endpoint (B-SRV-1…9, C-SRV-1…9, O-WEB-1…12).
+  Authorised test: one low-privilege token, one admin endpoint, 403
+  vs 200.
+- **U-B.** `plat`/`type` values for battery control
+  (`restart`/`setMos`/`setBuzzer`), cabinet swap, and
+  `BindBatteryReq.type` / `SetBatteryTypeReq.type` — the parameter
+  space is open and untested.
+- **U-C.** Whether `/battery/control/upgrade` + `/batteryVersion/upload`
+  (B-WEB-2) and `/motorcycle/ota` (O-WEB-4) verify firmware signatures,
+  and who may call them.
+- **U-D.** Whether `setReportServer` (B-WEB-1) is honoured by battery
+  firmware, and what validation (if any) applies to the target server.
+- **U-E.** Whether Sleep (`10 01 0A`) has any trigger at all — UI,
+  server, or timer — or is purely dead code reachable only by a direct
+  `fg3.c` call.
+- **U-F.** The cabinet↔server channel (unchanged from §5, item 10):
+  still the biggest unknown — every cabinet command in §7.4 ends at
+  the server, and what the server says to the cabinet is not in any
+  code examined here.
+
+### 7.9 Negative results (searched, not found)
+
+- No cabinet BLE (evidence in §7.3).
+- No battery firmware-upgrade, `setReportServer`, NFC, financial, or
+  admin/role endpoints in the APK — all web-only (§7.2, §7.5).
+- No `batteryCellInfo` / `batteryTrajectory` in the APK (0 hits) —
+  web API map only.
+- No camera download, cabinet door-event, or interaction-log endpoints
+  in the APK (0 hits each) — web only.
+- No injection (SQLi/XSS) sink found in app code in this sweep; no
+  SSRF vector found. (Absence of evidence, not proof of absence.)
+- No additional BLE command types beyond the five in §7.1 — the
+  `fg3.c` dispatcher throws for anything else.
