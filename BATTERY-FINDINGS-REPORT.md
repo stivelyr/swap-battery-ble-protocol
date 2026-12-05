@@ -1044,17 +1044,7 @@ Notation: `Req → Resp` means request body / path+query params → `Result<Resp
 
 ## 7. Potential sweep (2026-12-05) — every state-changing surface, BLE + server
 
-**Method (skills used).** This section was built with the saved skill
-catalog (`~/workspace/awesome-muse-skills/`): `reverse-engineer`
-(defensive RE — behaviour-first, decompiler distrusted, bytecode
-verified where a decode matters), `bug-bounty-hunter` (bounty-report
-style: impact, prerequisites, confirmed vs unconfirmed — written for a
-program owner, not as exploit instructions), `red-team-tools` +
-`api-fuzzing-bug-bounty` (red-team lens on the control surfaces, attack
-chains **in principle only**), `security-auditor` / `security-pro-dev` /
-`owasp-security` (auth / IDOR / privilege framing, OWASP Top 10
-mapping), `malware-analyst` (static code analysis only — no exploit
-development). No live testing was done for this section: no live login,
+No live testing was done for this section: no live login,
 no live API call, no live BLE connection. Everything below is either
 **confirmed in code** (APK bytecode / decompile, or web frontend
 bundles) or labelled **unconfirmed (server-side)** where only a live,
